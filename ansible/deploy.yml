@@ -1,0 +1,25 @@
+---
+- import_playbook: platform.yml
+- import_playbook: model.yml
+- name: Check the two-node fabric on fresh deployment without disrupting running inference
+  hosts: deepseek_nodes
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Detect a live inference service
+      ansible.builtin.command: systemctl is-active deepseek-inference.service
+      delegate_to: blackwells1
+      run_once: true
+      changed_when: false
+      register: deepseek_active
+      failed_when: deepseek_active.rc not in [0, 3, 4]
+    - name: Install and run smoke checks on an idle cluster
+      ansible.builtin.include_role:
+        name: deepseek_nccl
+      vars:
+        deepseek_test_cluster: "{{ deepseek_active.stdout != 'active' }}"
+- import_playbook: sft.yml
+- import_playbook: inference.yml
+- import_playbook: rag.yml
+- import_playbook: hermes.yml

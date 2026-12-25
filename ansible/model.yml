@@ -1,0 +1,6 @@
+---
+- name: Stage the same immutable model on both hosts
+  hosts: deepseek_nodes
+  become: true
+  gather_facts: false
+  roles: [deepseek_model]

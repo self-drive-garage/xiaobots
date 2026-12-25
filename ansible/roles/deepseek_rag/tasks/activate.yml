@@ -1,0 +1,101 @@
+---
+- name: Load the local API key into memory for authenticated probes
+  ansible.builtin.slurp:
+    src: /etc/deepseek/api-key
+  register: rag_key
+  no_log: true
+
+- name: Verify the expected upstream before switching the RAG listener
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ deepseek_api_port }}/v1/models"
+    headers:
+      Authorization: "Bearer {{ rag_key.content | b64decode | trim }}"
+    use_proxy: false
+    follow_redirects: none
+  register: rag_upstream
+  failed_when: >-
+    rag_upstream.status != 200 or
+    deepseek_model_id not in (rag_upstream.json.data | map(attribute='id') | list)
+  no_log: true
+
+- name: Determine service input versions even after a separate staging run
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ deepseek_install_dir }}/rag/gateway.py"
+    - "{{ deepseek_install_dir }}/rag/retrieval.py"
+  register: rag_scripts
+
+- name: Track credential rotation without exposing the key
+  ansible.builtin.stat:
+    path: /etc/deepseek/api-key
+    get_checksum: false
+  register: rag_key_version
+
+- name: Install the local retrieval unit
+  ansible.builtin.template:
+    src: deepseek-rag.service.j2
+    dest: /etc/systemd/system/deepseek-rag.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: rag_unit
+
+- name: Identify the former retrieval service, if present
+  ansible.builtin.command: systemctl show rivah-rag.service --property=ActiveState,UnitFileState
+  register: rag_previous
+  changed_when: false
+  failed_when: rag_previous.rc not in [0, 4]
+
+- name: Switch the retrieval listener
+  block:
+    - name: Release the legacy loopback port
+      ansible.builtin.systemd_service:
+        name: rivah-rag.service
+        state: stopped
+      when: "'ActiveState=active' in rag_previous.stdout_lines"
+
+    - name: Start the authenticated RAG endpoint
+      ansible.builtin.systemd_service:
+        name: deepseek-rag.service
+        state: "{{ 'restarted' if rag_unit.changed else 'started' }}"
+        daemon_reload: "{{ rag_unit.changed }}"
+        enabled: true
+
+    - name: Confirm the active service has loaded the expected document count
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ deepseek_rag_port }}/health"
+        headers:
+          Authorization: "Bearer {{ rag_key.content | b64decode | trim }}"
+        use_proxy: false
+        follow_redirects: none
+        timeout: 5
+      register: rag_health
+      until: >-
+        rag_health.status == 200 and rag_health.json.model == 'deepseek-rag' and
+        rag_health.json.chunks == (rag_index.stdout | from_json).chunks
+      retries: 10
+      delay: 2
+      no_log: true
+
+    - name: Prevent a second retrieval listener on reboot
+      ansible.builtin.systemd_service:
+        name: rivah-rag.service
+        enabled: false
+      when: "'UnitFileState=enabled' in rag_previous.stdout_lines"
+  rescue:
+    - name: Release the port for the previous active listener
+      ansible.builtin.systemd_service:
+        name: deepseek-rag.service
+        state: stopped
+        enabled: false
+      when: "'ActiveState=active' in rag_previous.stdout_lines"
+
+    - name: Restore the former listener without pulling in its old GPU service
+      ansible.builtin.command: systemctl start --job-mode=ignore-requirements rivah-rag.service
+      when: "'ActiveState=active' in rag_previous.stdout_lines"
+      changed_when: true
+
+    - name: Report the failed retrieval cutover
+      ansible.builtin.fail:
+        msg: "DeepSeek RAG did not pass endpoint validation. Inspect journalctl -u deepseek-rag.service."

@@ -1,0 +1,63 @@
+---
+- name: Require a single eight-GPU inference host
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname == 'blackwells1'
+      - groups.inference == ['blackwells1']
+      - deepseek_api_port | int > 1023 and deepseek_api_port | int < 65536
+      - deepseek_context_length | int >= 8192 and deepseek_context_length | int <= 1048576
+      - deepseek_serving_model_dir == deepseek_model_dir or deepseek_serving_model_dir is match('^/srv/deepseek/training/[a-zA-Z0-9_-]+/merged$')
+
+- name: Allocate a credential privately on the server once
+  ansible.builtin.shell: |
+    set -eu
+    umask 077
+    tmp=$(mktemp /etc/deepseek/.key.XXXXXXXX)
+    trap 'unlink "$tmp"' EXIT
+    openssl rand -hex 32 > "$tmp"
+    ln "$tmp" /etc/deepseek/api-key
+  args:
+    creates: /etc/deepseek/api-key
+  no_log: true
+
+- name: Restrict local endpoint key access
+  ansible.builtin.file:
+    path: /etc/deepseek/api-key
+    state: file
+    owner: root
+    group: deepseek
+    mode: '0640'
+
+- name: Check endpoint key metadata
+  ansible.builtin.stat:
+    path: /etc/deepseek/api-key
+    get_checksum: false
+  register: deepseek_key
+  failed_when: not deepseek_key.stat.isreg or deepseek_key.stat.size != 65
+
+- name: Install authenticated SGLang launcher
+  ansible.builtin.copy:
+    src: serve.py
+    dest: "{{ deepseek_install_dir }}/serve.py"
+    mode: '0644'
+
+- name: Render single-node serving configuration
+  ansible.builtin.template:
+    src: engine.sh.j2
+    dest: "{{ deepseek_install_dir }}/engine.sh"
+    mode: '0755'
+    validate: /bin/bash -n %s
+
+- name: Track all service inputs across staged applies
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ deepseek_install_dir }}/engine.sh"
+    - "{{ deepseek_install_dir }}/serve.py"
+    - "{{ deepseek_install_dir }}/preflight.py"
+    - /etc/deepseek/nccl.env
+  register: deepseek_engine_inputs
+
+- name: Activate the model after validation
+  ansible.builtin.include_tasks: activate.yml
+  when: not deepseek_inference_stage_only | default(false) | bool

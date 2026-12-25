@@ -1,0 +1,148 @@
+---
+- name: Bootstrap Python and apt on a minimal Ubuntu host
+  ansible.builtin.raw: |
+    if ! /usr/bin/python3 -c "import apt, ssl" >/dev/null 2>&1 || ! test -s /etc/ssl/certs/ca-certificates.crt; then
+      apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-apt ca-certificates && echo BOOTSTRAPPED
+    fi
+  register: deepseek_python
+  changed_when: "'BOOTSTRAPPED' in deepseek_python.stdout"
+
+- name: Discover OS and training interface
+  ansible.builtin.setup:
+
+- name: Require the target platform and pinned artifacts
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname in ['blackwells0', 'blackwells1']
+      - ansible_facts.distribution == 'Ubuntu'
+      - ansible_facts.distribution_version == '24.04'
+      - ansible_facts.architecture == 'x86_64'
+      - deepseek_image is match('^lmsysorg/sglang@sha256:[0-9a-f]{64}$')
+      - deepseek_model_id == 'deepseek-ai/DeepSeek-V4.1-Flash-1214'
+      - deepseek_revision is match('^[0-9a-f]{40}$')
+
+- name: Install base packages
+  ansible.builtin.apt:
+    name: [ca-certificates, curl, iproute2, kmod, openssl, util-linux, python3-venv]
+    state: present
+    update_cache: true
+    cache_valid_time: 86400
+    lock_timeout: 300
+
+- name: Discover the current DHCP address
+  ansible.builtin.command: "ip -j -4 address show dev {{ deepseek_interface }}"
+  register: deepseek_addr
+  changed_when: false
+
+- name: Record the current rendezvous IP
+  ansible.builtin.set_fact:
+    deepseek_node_ip: "{{ (deepseek_addr.stdout | from_json | first).addr_info | selectattr('scope','equalto','global') | map(attribute='local') | first }}"
+
+- name: Probe current runtime components
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - docker --version
+    - nvidia-ctk --version
+    - nvidia-smi --query-gpu=driver_version --format=csv,noheader
+  register: deepseek_probe
+  failed_when: false
+  changed_when: false
+
+- name: Install Docker Engine when missing
+  ansible.builtin.apt:
+    name: docker.io
+    state: present
+  when: deepseek_probe.results[0].rc != 0
+
+- name: Bootstrap NVIDIA drivers and container runtime as needed
+  ansible.builtin.include_tasks: nvidia.yml
+  when: >-
+    deepseek_probe.results[1].rc != 0 or deepseek_probe.results[2].rc != 0
+    or (deepseek_probe.results[2].stdout_lines | first | default('0')).split('.')[0] | int < deepseek_driver_branch | int
+
+- name: Require eight healthy 96 GB Blackwell cards
+  ansible.builtin.command:
+    argv: [nvidia-smi, "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader,nounits"]
+  register: deepseek_cards
+  changed_when: false
+  failed_when: >-
+    deepseek_cards.rc != 0 or deepseek_cards.stdout_lines | length != 8 or
+    deepseek_cards.stdout_lines | select('match', '^NVIDIA RTX PRO 6000 Blackwell.*?, 9[5-9][0-9]{3}, [0-9.]+$') | list | length != 8
+
+- name: Enable the container runtime
+  ansible.builtin.systemd_service:
+    name: docker
+    enabled: true
+    state: started
+
+- name: Inspect Docker runtime names
+  ansible.builtin.command:
+    argv: [docker, info, --format, "{% raw %}{{range $k, $v := .Runtimes}}{{$k}} {{end}}{% endraw %}"]
+  register: deepseek_runtimes
+  changed_when: false
+
+- name: Register NVIDIA when absent
+  when: "'nvidia' not in deepseek_runtimes.stdout.split()"
+  block:
+    - name: Configure the NVIDIA Docker runtime
+      ansible.builtin.command: nvidia-ctk runtime configure --runtime=docker
+      changed_when: true
+    - name: Load the configured runtime
+      ansible.builtin.systemd_service:
+        name: docker
+        state: restarted
+
+- name: Create service group
+  ansible.builtin.group:
+    name: deepseek
+    system: true
+
+- name: Create isolated service account
+  ansible.builtin.user:
+    name: deepseek
+    group: deepseek
+    system: true
+    create_home: false
+    home: "{{ deepseek_root }}"
+    shell: /usr/sbin/nologin
+
+- name: Create managed service paths
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.group | default('deepseek') }}"
+    mode: "{{ item.mode | default('0755') }}"
+    state: directory
+  loop:
+    - {path: "{{ deepseek_install_dir }}", group: root}
+    - {path: "{{ deepseek_root }}", group: root}
+    - {path: /etc/deepseek, mode: '0750'}
+    - {path: "{{ deepseek_root }}/cache", owner: deepseek, mode: '0750'}
+
+- name: Configure shared-memory communication locally and sockets between hosts
+  ansible.builtin.copy:
+    dest: /etc/deepseek/nccl.env
+    mode: '0644'
+    content: |
+      NCCL_P2P_DISABLE=1
+      NCCL_SHM_DISABLE=0
+      NCCL_CUMEM_HOST_ENABLE=0
+      NCCL_IB_DISABLE=1
+      NCCL_NET=Socket
+      NCCL_SOCKET_IFNAME=={{ deepseek_interface }}
+      GLOO_SOCKET_IFNAME={{ deepseek_interface }}
+      TORCH_NCCL_ASYNC_ERROR_HANDLING=1
+      OMP_NUM_THREADS=4
+
+- name: Check for the pinned SGLang image
+  ansible.builtin.command: "docker image inspect --format {% raw %}{{.Id}}{% endraw %} {{ deepseek_image }}"
+  register: deepseek_image_probe
+  failed_when: false
+  changed_when: false
+
+- name: Pull the exact linux/amd64 runtime
+  ansible.builtin.command: "docker pull --quiet {{ deepseek_image }}"
+  when: deepseek_image_probe.rc != 0
+  changed_when: true
+  retries: 3
+  delay: 10

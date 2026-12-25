@@ -1,0 +1,10 @@
+---
+- name: Install boot and distributed preflight checks
+  ansible.builtin.copy:
+    src: preflight.py
+    dest: "{{ deepseek_install_dir }}/preflight.py"
+    mode: '0644'
+
+- name: Execute the combined NCCL preflight on idle nodes
+  ansible.builtin.include_tasks: cluster.yml
+  when: deepseek_test_cluster | default(false) | bool

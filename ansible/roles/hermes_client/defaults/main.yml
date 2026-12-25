@@ -1,0 +1,28 @@
+---
+hermes_client_home: "{{ ansible_facts.env.HOME }}/.hermes"
+hermes_client_source_dir: "{{ hermes_client_home }}/hermes-agent"
+hermes_client_state_dir: "{{ hermes_client_home }}/.ansible-client"
+hermes_client_launcher: "{{ ansible_facts.env.HOME }}/.local/bin/hermes"
+hermes_client_repo_url: https://github.com/samehmohamed88/hermes-agent.git
+hermes_client_revision: 0e0384eb060088f2219a9bf55a20fb9cd4564fe7
+hermes_client_installer_url: "https://raw.githubusercontent.com/samehmohamed88/hermes-agent/{{ hermes_client_revision }}/scripts/install.sh"
+hermes_client_installer_sha256: 834210f073bf44b46d7831cb909287a5582de9dcad322c76e8fd7a70339faa39
+hermes_client_desktop_source: "{{ hermes_client_source_dir }}/apps/desktop/release/mac-arm64/Hermes.app"
+hermes_client_desktop_app: "{{ ansible_facts.env.HOME }}/Applications/Hermes.app"
+hermes_client_stage_only: false
+hermes_client_model: "{{ deepseek_model_id }}"
+hermes_client_context_length: "{{ deepseek_context_length }}"
+hermes_client_rag_model: deepseek-rag
+hermes_client_server: "{{ hostvars['blackwells1'].ansible_user }}@{{ hostvars['blackwells1'].ansible_host }}"
+hermes_client_credential_path: /etc/deepseek/api-key
+hermes_client_tunnels:
+  - name: blackwells1
+    local: 18081
+    remote: "{{ deepseek_api_port }}"
+    model: "{{ hermes_client_model }}"
+    log: ssh-tunnel.log
+  - name: rivah
+    local: 18083
+    remote: "{{ deepseek_rag_port }}"
+    model: "{{ hermes_client_rag_model }}"
+    log: rivah-tunnel.log

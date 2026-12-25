@@ -1,0 +1,7 @@
+---
+deepseek_sft_root: "{{ deepseek_root }}/training"
+deepseek_sft_port: 29611
+deepseek_sft_rank: 16
+deepseek_sft_epochs: 1
+deepseek_sft_learning_rate: 0.0002
+deepseek_sft_max_tokens: 4096

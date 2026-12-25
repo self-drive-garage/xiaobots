@@ -1,0 +1,26 @@
+[Unit]
+Description=Local document retrieval for DeepSeek
+After=deepseek-inference.service
+
+[Service]
+# Restart after staged code changes. Index snapshots reload on each request.
+# {{ rag_scripts.results | map(attribute='stat.checksum') | join(' ') }}
+# Credential modification time {{ rag_key_version.stat.mtime }}
+Type=simple
+User=deepseek
+Group=deepseek
+ExecStart=/usr/bin/python3 -B {{ deepseek_install_dir }}/rag/gateway.py --port {{ deepseek_rag_port }} --backend {{ deepseek_api_port }} --model {{ deepseek_model_id }} --index {{ deepseek_rag_dir }}/index.sqlite
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,20 @@
+---
+- name: Create isolated training and program directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    owner: "{{ item.owner }}"
+    group: deepseek
+    mode: "{{ item.mode }}"
+    state: directory
+  loop:
+    - { path: "{{ deepseek_sft_root }}", owner: root, mode: "0750" }
+    - { path: "{{ deepseek_install_dir }}/sft", owner: root, mode: "0750" }
+
+- name: Install the SFT code without launching training
+  ansible.builtin.copy:
+    src: "{{ role_path }}/files/"
+    dest: "{{ deepseek_install_dir }}/sft/"
+    owner: root
+    group: deepseek
+    mode: "0640"
+    directory_mode: "0750"

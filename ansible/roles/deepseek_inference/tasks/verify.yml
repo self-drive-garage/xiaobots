@@ -1,0 +1,51 @@
+---
+- name: Wait for the local engine to finish loading
+  ansible.builtin.shell: |
+    state=$(systemctl is-active deepseek-inference.service || true)
+    case "$state" in
+      failed|inactive) exit 2 ;;
+    esac
+    curl -s --max-time 12 --noproxy '*' -o /dev/null -w '%{http_code}' http://127.0.0.1:{{ deepseek_api_port }}/health
+  register: deepseek_http
+  until: deepseek_http.stdout == '200' or deepseek_http.rc == 2
+  retries: 220
+  delay: 10
+  changed_when: false
+  failed_when: deepseek_http.rc == 2 or deepseek_http.stdout != '200'
+
+- name: Require authentication on the main API
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ deepseek_api_port }}/v1/models"
+    use_proxy: false
+    use_netrc: false
+    status_code: [401, 403]
+
+- name: Read the API credential for local health checks
+  ansible.builtin.slurp:
+    src: /etc/deepseek/api-key
+  register: deepseek_credential
+  no_log: true
+
+- name: Require a real correct completion from the selected model
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ deepseek_api_port }}/v1/chat/completions"
+    method: POST
+    use_proxy: false
+    use_netrc: false
+    follow_redirects: none
+    headers:
+      Authorization: "Bearer {{ deepseek_credential.content | b64decode | trim }}"
+    body_format: json
+    body:
+      model: "{{ deepseek_model_id }}"
+      temperature: 0
+      max_tokens: 48
+      chat_template_kwargs: {thinking: false}
+      messages:
+        - {role: user, content: "What is 17 times 19? Reply with the integer alone."}
+    timeout: 180
+  register: deepseek_response
+  failed_when: >-
+    deepseek_response.status != 200 or deepseek_response.json.model != deepseek_model_id
+    or deepseek_response.json.choices[0].message.content | trim != '323'
+  no_log: true

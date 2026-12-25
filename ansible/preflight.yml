@@ -1,0 +1,14 @@
+---
+- name: Check all sixteen ranks while the GPUs are idle
+  hosts: deepseek_nodes
+  become: true
+  gather_facts: true
+  any_errors_fatal: true
+  strategy: linear
+  vars:
+    deepseek_test_cluster: true
+  pre_tasks:
+    - name: Resolve coordinator at run time
+      ansible.builtin.set_fact:
+        deepseek_node_ip: "{{ ansible_facts[deepseek_interface].ipv4.address }}"
+  roles: [deepseek_nccl]

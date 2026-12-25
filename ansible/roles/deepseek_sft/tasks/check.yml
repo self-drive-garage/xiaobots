@@ -1,0 +1,74 @@
+---
+- name: Require a coordinated launch and explicit training inputs
+  ansible.builtin.assert:
+    that:
+      - ansible_play_hosts | sort == ['blackwells0', 'blackwells1']
+      - ansible_play_batch | sort == ['blackwells0', 'blackwells1']
+      - ansible_forks | int >= 2
+      - deepseek_sft_dataset | default('') is match('^/')
+      - deepseek_sft_run_id | default('') is match('^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$')
+      - deepseek_sft_rank | int >= 1 and deepseek_sft_rank | int <= 256
+      - deepseek_sft_epochs | int >= 1
+      - deepseek_sft_learning_rate | float > 0 and deepseek_sft_learning_rate | float < 1
+      - deepseek_sft_max_tokens | int >= 16 and deepseek_sft_max_tokens | int <= 8192
+      - deepseek_sft_port | int >= 1024 and deepseek_sft_port | int < 65536
+    fail_msg: Supply an absolute controller deepseek_sft_dataset path and a unique deepseek_sft_run_id, targeting both hosts together.
+
+- name: Validate the text dataset before taking inference offline
+  ansible.builtin.command:
+    argv: ["{{ ansible_playbook_python }}", -B, "{{ role_path }}/files/dataset.py", "{{ deepseek_sft_dataset }}"]
+  delegate_to: localhost
+  become: false
+  run_once: true
+  register: deepseek_sft_input
+  changed_when: false
+
+- name: Identify this training run
+  ansible.builtin.set_fact:
+    deepseek_sft_output: "{{ deepseek_sft_root }}/{{ deepseek_sft_run_id }}"
+    deepseek_sft_params:
+      dataset_sha256: "{{ deepseek_sft_input.stdout }}"
+      model: "{{ deepseek_model_id }}"
+      revision: "{{ deepseek_revision }}"
+      image: "{{ deepseek_image }}"
+      adapter_rank: "{{ deepseek_sft_rank | int }}"
+      epochs: "{{ deepseek_sft_epochs | int }}"
+      learning_rate: "{{ deepseek_sft_learning_rate | float }}"
+      max_tokens: "{{ deepseek_sft_max_tokens | int }}"
+
+- name: Check for previous output
+  ansible.builtin.stat:
+    path: "{{ deepseek_sft_output }}"
+  register: deepseek_sft_existing
+
+- name: Require the same run state on both hosts
+  ansible.builtin.assert:
+    that:
+      - hostvars.blackwells0.deepseek_sft_existing.stat.exists == hostvars.blackwells1.deepseek_sft_existing.stat.exists
+      - not deepseek_sft_existing.stat.exists or (deepseek_sft_existing.stat.isdir and not deepseek_sft_existing.stat.islnk)
+    fail_msg: A partial run already exists. Inspect it and choose a new run ID.
+
+- name: Verify the receipt and merged model before skipping a completed run
+  when: deepseek_sft_existing.stat.exists
+  block:
+    - name: Require a completed run receipt
+      ansible.builtin.slurp:
+        src: "{{ deepseek_sft_output }}/complete.json"
+      register: deepseek_sft_receipt
+
+    - name: Reject a run ID reused with different inputs
+      ansible.builtin.assert:
+        that:
+          - (deepseek_sft_receipt.content | b64decode | from_json).params == deepseek_sft_params
+        fail_msg: Inputs differ from a previous run. Use a new run ID.
+
+    - name: Require published training outputs
+      ansible.builtin.command:
+        argv: [test, -s, "{{ deepseek_sft_output }}/{{ item }}"]
+      loop: [adapter.safetensors, merged/model.safetensors.index.json, merged/model-00043-of-00048.safetensors]
+      changed_when: false
+      when: inventory_hostname == 'blackwells1'
+
+- name: Report whether an inference interruption is necessary
+  ansible.builtin.set_fact:
+    deepseek_sft_complete: "{{ deepseek_sft_existing.stat.exists }}"

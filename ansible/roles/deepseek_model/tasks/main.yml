@@ -1,0 +1,39 @@
+---
+- name: Create the verified snapshot location
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+    owner: root
+    group: root
+  loop:
+    - "{{ deepseek_install_dir }}"
+    - "{{ deepseek_root }}"
+    - "{{ deepseek_model_dir }}"
+
+- name: Install pinned snapshot manifest and verifier
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ deepseek_install_dir }}/{{ item }}"
+    mode: '0644'
+  loop: [download_model.py, manifest.json]
+
+- name: Download missing shards, resume partial files and verify published hashes
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - "{{ deepseek_install_dir }}/download_model.py"
+      - --repository
+      - "{{ deepseek_model_id }}"
+      - --model-dir
+      - "{{ deepseek_model_dir }}"
+      - --revision
+      - "{{ deepseek_revision }}"
+      - --workers
+      - "{{ deepseek_download_workers }}"
+      - --reserve-gib
+      - "{{ deepseek_reserve_gib }}"
+  async: 43200
+  poll: 8
+  register: deepseek_snapshot
+  changed_when: deepseek_snapshot.rc | default(1) == 0 and (deepseek_snapshot.stdout_lines | last | from_json).changed

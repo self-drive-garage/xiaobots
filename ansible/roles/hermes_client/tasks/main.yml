@@ -1,0 +1,171 @@
+---
+- name: Require a native non-root macOS user and pinned local services
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.system == 'Darwin'
+      - ansible_facts.architecture in ['arm64', 'aarch64']
+      - ansible_facts.user_uid | int != 0
+      - hermes_client_revision is match('^[0-9a-f]{40}$')
+      - hermes_client_installer_sha256 is match('^[0-9a-f]{64}$')
+      - hermes_client_credential_path is match('^/[A-Za-z0-9_./-]+$')
+      - hermes_client_server is match('^[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*$')
+      - hermes_client_context_length | int > 0
+      - hermes_client_tunnels | map(attribute='name') | list == ['blackwells1', 'rivah']
+
+- name: Check for symlinks before installing or configuring Hermes
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop:
+    - "{{ hermes_client_home }}"
+    - "{{ hermes_client_state_dir }}"
+    - "{{ hermes_client_home }}/config.yaml"
+    - "{{ hermes_client_home }}/.env"
+  register: hermes_private_path
+  failed_when: hermes_private_path.stat.islnk | default(false)
+
+- name: Prepare private client state directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0700"
+  loop:
+    - "{{ hermes_client_home }}"
+    - "{{ hermes_client_state_dir }}"
+
+- name: Inspect the native installation without modifying its source
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ role_path }}/files/client_state.py"
+      - install-state
+      - --source
+      - "{{ hermes_client_source_dir }}"
+      - --launcher
+      - "{{ hermes_client_launcher }}"
+      - --revision
+      - "{{ hermes_client_revision }}"
+      - --repo-url
+      - "{{ hermes_client_repo_url }}"
+  register: hermes_client_install_state
+  check_mode: false
+  changed_when: false
+
+- name: Bootstrap the CLI and isolated Python and Node runtimes
+  when: not (hermes_client_install_state.stdout | from_json).bootstrap_ready
+  block:
+    - name: Fetch the verified installer only on a fresh or incomplete installation
+      ansible.builtin.get_url:
+        url: "{{ hermes_client_installer_url }}"
+        dest: "{{ hermes_client_state_dir }}/install-{{ hermes_client_revision }}.sh"
+        checksum: "sha256:{{ hermes_client_installer_sha256 }}"
+        mode: "0700"
+      when: not ansible_check_mode
+
+    - name: Install native Hermes without optional desktop automation or browser tools
+      ansible.builtin.command:
+        argv:
+          - /bin/bash
+          - "{{ hermes_client_state_dir }}/install-{{ hermes_client_revision }}.sh"
+          - --non-interactive
+          - --skip-browser
+          - --skip-computer-use
+          - --commit
+          - "{{ hermes_client_revision }}"
+          - --dir
+          - "{{ hermes_client_source_dir }}"
+          - --hermes-home
+          - "{{ hermes_client_home }}"
+      environment:
+        HERMES_REPO_URL: "{{ hermes_client_repo_url }}"
+        HERMES_HOME: "{{ hermes_client_home }}"
+      changed_when: true
+
+- name: Verify the native CLI without running an agent
+  ansible.builtin.command:
+    argv: ["{{ hermes_client_launcher }}", --version]
+  environment:
+    HERMES_HOME: "{{ hermes_client_home }}"
+  changed_when: false
+
+- name: Inspect the Desktop build and installed bundle without launching
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ role_path }}/files/client_state.py"
+      - desktop-state
+      - --source
+      - "{{ hermes_client_desktop_source }}"
+      - --destination
+      - "{{ hermes_client_desktop_app }}"
+      - --revision
+      - "{{ hermes_client_revision }}"
+  register: hermes_client_desktop_state
+  check_mode: false
+  changed_when: false
+
+- name: Build Desktop when neither the app nor a verified staged build is present
+  ansible.builtin.command:
+    argv: ["{{ hermes_client_launcher }}", -p, default, desktop, --build-only]
+    chdir: "{{ hermes_client_source_dir }}"
+  environment:
+    HERMES_HOME: "{{ hermes_client_home }}"
+  when:
+    - not (hermes_client_desktop_state.stdout | from_json).source_ready
+    - not (hermes_client_desktop_state.stdout | from_json).installed_ready
+  changed_when: true
+
+- name: Adopt or publish the verified Desktop app
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ role_path }}/files/client_state.py"
+      - desktop-install
+      - --source
+      - "{{ hermes_client_desktop_source }}"
+      - --destination
+      - "{{ hermes_client_desktop_app }}"
+      - --revision
+      - "{{ hermes_client_revision }}"
+      - --receipt
+      - "{{ hermes_client_state_dir }}/desktop-install.json"
+  register: hermes_client_desktop_install_result
+  changed_when: (hermes_client_desktop_install_result.stdout | default('{}', true) | from_json).changed | default(false)
+
+- name: Prepare per-user LaunchAgents and tunnel logs
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+  loop:
+    - "{{ ansible_facts.env.HOME }}/Library/LaunchAgents"
+    - "{{ hermes_client_home }}/profiles/blackwells1/logs"
+
+- name: Maintain login SSH forwards to the inference and RAG services
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ role_path }}/files/tunnel.py"
+      - "{{ hermes_client_server }}"
+      - "{{ hermes_client_home }}/profiles/blackwells1/logs"
+      - "{{ item | to_json }}"
+  loop: "{{ hermes_client_tunnels }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: hermes_tunnel
+  changed_when: hermes_tunnel.stdout == 'changed'
+
+- name: Check each loopback tunnel is listening
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ item.local }}"
+    timeout: 45
+  loop: "{{ hermes_client_tunnels }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: not ansible_check_mode
+
+- name: Switch the local profile only after verifying both services
+  ansible.builtin.import_tasks: activate.yml
+  when: not ansible_check_mode and not (hermes_client_stage_only | bool)

@@ -1,0 +1,60 @@
+---
+- name: Reject deployment during training
+  ansible.builtin.command: test ! -e /etc/deepseek/training.lock
+  changed_when: false
+
+- name: Require a complete pinned base checkpoint
+  ansible.builtin.command:
+    argv: [python3, "{{ deepseek_install_dir }}/download_model.py", --model-dir, "{{ deepseek_model_dir }}", --check-only, --reserve-gib, "0"]
+  changed_when: false
+
+- name: Check for a former service on the same port
+  ansible.builtin.command: systemctl show qwen4.service --property=ActiveState,UnitFileState
+  changed_when: false
+  register: deepseek_legacy
+  failed_when: deepseek_legacy.rc not in [0, 4]
+
+- name: Install the eight-GPU service
+  ansible.builtin.template:
+    src: deepseek-inference.service.j2
+    dest: /etc/systemd/system/deepseek-inference.service
+    mode: '0644'
+  register: deepseek_unit
+
+- name: Switch GPU service after staging
+  block:
+    - name: Stop any former owner of the inference port
+      ansible.builtin.systemd_service:
+        name: qwen4.service
+        state: stopped
+      when: "'ActiveState=active' in deepseek_legacy.stdout_lines"
+
+    - name: Start the pinned engine and run the boot preflight
+      ansible.builtin.systemd_service:
+        name: deepseek-inference.service
+        daemon_reload: "{{ deepseek_unit.changed }}"
+        enabled: true
+        state: "{{ 'restarted' if deepseek_unit.changed else 'started' }}"
+
+    - name: Check service health, authentication and completion
+      ansible.builtin.include_tasks: verify.yml
+
+    - name: Disable the former GPU service on reboot without deleting its data
+      ansible.builtin.systemd_service:
+        name: qwen4.service
+        enabled: false
+      when: "'UnitFileState=enabled' in deepseek_legacy.stdout_lines"
+  rescue:
+    - name: Stop the failed cutover
+      ansible.builtin.systemd_service:
+        name: deepseek-inference.service
+        state: stopped
+        enabled: false
+    - name: Restore a previously running service
+      ansible.builtin.systemd_service:
+        name: qwen4.service
+        state: started
+      when: "'ActiveState=active' in deepseek_legacy.stdout_lines"
+    - name: Report inference failure
+      ansible.builtin.fail:
+        msg: Inference activation failed. Inspect journalctl -u deepseek-inference.service on blackwells1.

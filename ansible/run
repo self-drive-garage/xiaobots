@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+export ANSIBLE_HOME="$PWD/.cache/ansible"
+export ANSIBLE_LOCAL_TEMP="$ANSIBLE_HOME/tmp"
+export ANSIBLE_SSH_CONTROL_PATH_DIR="$ANSIBLE_HOME/cp"
+export UV_CACHE_DIR="$PWD/.cache/uv"
+export UV_PYTHON_INSTALL_DIR="$PWD/.cache/python"
+if [ ! -x .venv/bin/ansible-playbook ] || ! cmp -s requirements.txt .venv/.requirements; then
+    if command -v uv >/dev/null 2>&1; then
+        uvbin=uv
+    else
+        uvbin="$PWD/.cache/bin/uv"
+        if [ ! -x "$uvbin" ]; then
+            mkdir -p .cache/bin
+            curl -fsSL https://astral.sh/uv/0.9.18/install.sh -o .cache/install-uv.sh
+            echo "e27424708d1ac59cfc94e3f540a111f2edbb37bc8164febce8ee7fa5d5505c71  .cache/install-uv.sh" | /usr/bin/shasum -a 256 -c -
+            UV_UNMANAGED_INSTALL="$PWD/.cache/bin" sh .cache/install-uv.sh
+        fi
+    fi
+    [ -x .venv/bin/python ] || "$uvbin" venv --python 3.13 .venv
+    "$uvbin" pip install --python .venv/bin/python -r requirements.txt
+    cp requirements.txt .venv/.requirements
+fi
+exec .venv/bin/ansible-playbook "$@"

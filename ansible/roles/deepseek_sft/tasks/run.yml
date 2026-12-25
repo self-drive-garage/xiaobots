@@ -1,0 +1,113 @@
+---
+- name: Check the dataset, both hosts and the run ID
+  ansible.builtin.include_tasks: check.yml
+  when: deepseek_sft_complete is not defined
+
+- name: Train one new adapter
+  when: not deepseek_sft_complete
+  block:
+    - name: Confirm the service account IDs for unprivileged GPU workers
+      ansible.builtin.getent:
+        database: passwd
+        key: deepseek
+
+    - name: Reserve a new output directory without overwriting another launch
+      ansible.builtin.command:
+        argv: [mkdir, -m, "0700", "{{ deepseek_sft_output }}"]
+      changed_when: true
+
+    - name: Grant the training account access to its output and scratch area
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: deepseek
+        group: deepseek
+        mode: "0700"
+      loop:
+        - "{{ deepseek_sft_output }}"
+        - "{{ deepseek_sft_output }}/scratch"
+
+    - name: Stage inputs and run both phases
+      block:
+        - name: Stage text examples on each node
+          ansible.builtin.copy:
+            src: "{{ deepseek_sft_dataset }}"
+            dest: "{{ deepseek_sft_output }}/scratch/data.jsonl"
+            owner: deepseek
+            group: deepseek
+            mode: "0600"
+          diff: false
+          no_log: true
+
+        - name: Stage validated run parameters
+          ansible.builtin.copy:
+            content: "{{ deepseek_sft_params | to_json }}"
+            dest: "{{ deepseek_sft_output }}/scratch/params.json"
+            owner: deepseek
+            group: deepseek
+            mode: "0600"
+
+        - name: Set common container isolation and rank parameters
+          ansible.builtin.set_fact:
+            deepseek_sft_container:
+              - docker
+              - run
+              - --rm
+              - --init
+              - --name=deepseek-sft
+              - --gpus=all
+              - --network=host
+              - --shm-size=64g
+              - --ulimit=memlock=-1:-1
+              - --env-file=/etc/deepseek/nccl.env
+              - "--user={{ ansible_facts.getent_passwd.deepseek[1] }}:{{ ansible_facts.getent_passwd.deepseek[2] }}"
+              - --env=HOME=/tmp
+              - --env=USER=deepseek
+              - --env=LOGNAME=deepseek
+              - --env=CUDA_DEVICE_ORDER=PCI_BUS_ID
+              - --env=HF_HUB_DISABLE_TELEMETRY=1
+              - --env=HF_HUB_OFFLINE=1
+              - --env=PYTHONDONTWRITEBYTECODE=1
+              - "--env=BASE_MODEL={{ deepseek_model_dir }}"
+              - "--env=NODE_RANK={{ 0 if inventory_hostname == 'blackwells0' else 1 }}"
+              - "--volume={{ deepseek_model_dir }}:{{ deepseek_model_dir }}:ro"
+              - "--volume={{ deepseek_install_dir }}/sft:/sft:ro"
+              - "--volume={{ deepseek_sft_output }}/scratch:/work"
+              - --workdir=/sft
+              - --entrypoint=timeout
+
+        - name: Capture supervised tokens from the frozen TP8 model on disjoint rows
+          ansible.builtin.command:
+            argv: >-
+              {{ deepseek_sft_container +
+                 ['--env=SGLANG_EXTERNAL_MODEL_PACKAGE=sft_models', deepseek_image,
+                  '-k', '30s', '23h', 'python3', '/sft/extract.py'] }}
+          async: 86400
+          poll: 20
+          changed_when: true
+
+        - name: Launch a single synchronous 16-rank optimizer across the hosts
+          ansible.builtin.command:
+            argv: >-
+              {{ deepseek_sft_container +
+                 ['--volume=' ~ deepseek_sft_output ~ ':/output', deepseek_image,
+                  '-k', '30s', '23h', 'torchrun', '--nnodes=2', '--nproc-per-node=8',
+                  '--node-rank=' ~ ('0' if inventory_hostname == 'blackwells0' else '1'),
+                  '--master-addr=' ~ hostvars.blackwells0.deepseek_node_ip,
+                  '--master-port=' ~ deepseek_sft_port, '--max-restarts=0', '/sft/fit.py'] }}
+          async: 86400
+          poll: 20
+          changed_when: true
+
+        - name: Record successful completion after both hosts finish
+          ansible.builtin.copy:
+            content: "{{ {'params': deepseek_sft_params} | to_json }}"
+            dest: "{{ deepseek_sft_output }}/complete.json"
+            mode: "0640"
+            owner: root
+            group: deepseek
+      always:
+        - name: Remove the role's transient examples and hidden states
+          ansible.builtin.file:
+            path: "{{ deepseek_sft_output }}/scratch"
+            state: absent

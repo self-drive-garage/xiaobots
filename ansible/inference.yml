@@ -1,0 +1,6 @@
+---
+- name: Run one DeepSeek endpoint on all eight GPUs
+  hosts: inference
+  become: true
+  gather_facts: false
+  roles: [deepseek_nccl, deepseek_inference]

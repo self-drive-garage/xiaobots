@@ -1,0 +1,84 @@
+---
+- name: Provision SFT and optionally train one output adapter
+  hosts: deepseek_nodes
+  become: true
+  gather_facts: true
+  strategy: linear
+  any_errors_fatal: true
+  roles: [deepseek_sft]
+  tasks:
+    - name: Validate the job before interrupting service
+      when: deepseek_sft_dataset is defined or deepseek_sft_run_id is defined
+      block:
+        - name: Resolve the two hosts at launch
+          ansible.builtin.set_fact:
+            deepseek_node_ip: "{{ ansible_facts[deepseek_interface].ipv4.address }}"
+
+        - name: Validate both copies of the frozen checkpoint
+          ansible.builtin.command:
+            argv: [python3, "{{ deepseek_install_dir }}/download_model.py", --model-dir, "{{ deepseek_model_dir }}", --check-only, --reserve-gib, "0"]
+          changed_when: false
+
+        - name: Verify data and completion receipts
+          ansible.builtin.include_role:
+            name: deepseek_sft
+            tasks_from: check
+
+        - name: Perform one mutually exclusive training operation
+          when: not deepseek_sft_complete
+          block:
+            - name: Acquire the cluster-wide job lock
+              ansible.builtin.command: mkdir -m 0700 /etc/deepseek/training.lock
+              delegate_to: blackwells1
+              run_once: true
+              changed_when: true
+
+            - name: Switch GPU ownership temporarily
+              block:
+                - name: Remember whether inference needs restoration
+                  ansible.builtin.command: systemctl is-active deepseek-inference.service
+                  delegate_to: blackwells1
+                  run_once: true
+                  changed_when: false
+                  failed_when: deepseek_previous.rc not in [0, 3, 4]
+                  register: deepseek_previous
+
+                - name: Release the eight inference GPUs
+                  ansible.builtin.systemd_service:
+                    name: deepseek-inference.service
+                    state: stopped
+                  when: deepseek_previous.stdout == 'active'
+                  delegate_to: blackwells1
+                  run_once: true
+
+                - name: Check the two-host fabric with the training transport
+                  ansible.builtin.include_role:
+                    name: deepseek_nccl
+                  vars:
+                    deepseek_test_cluster: true
+
+                - name: Train and publish the candidate without promoting it
+                  ansible.builtin.include_role:
+                    name: deepseek_sft
+                    tasks_from: run
+
+              always:
+                - name: Release the job lock
+                  ansible.builtin.command: rmdir /etc/deepseek/training.lock
+                  delegate_to: blackwells1
+                  run_once: true
+                  changed_when: true
+
+                - name: Restore the previously active endpoint
+                  ansible.builtin.systemd_service:
+                    name: deepseek-inference.service
+                    state: started
+                  delegate_to: blackwells1
+                  run_once: true
+                  when: deepseek_previous.stdout | default('') == 'active'
+
+                - name: Verify the restored endpoint
+                  ansible.builtin.include_role:
+                    name: deepseek_inference
+                    tasks_from: verify
+                  when: inventory_hostname == 'blackwells1' and deepseek_previous.stdout | default('') == 'active'

@@ -1,0 +1,38 @@
+#!/bin/bash
+set -euo pipefail
+image={{ deepseek_image | quote }}
+root={{ deepseek_root | quote }}
+base={{ deepseek_model_dir | quote }}
+served={{ deepseek_serving_model_dir | quote }}
+program={{ deepseek_install_dir | quote }}
+common=(--rm --init --gpus all --shm-size=64g --ulimit memlock=-1:-1
+        --env-file /etc/deepseek/nccl.env --env HF_HUB_OFFLINE=1 --env HF_HUB_DISABLE_TELEMETRY=1
+        --env PYTHONDONTWRITEBYTECODE=1)
+case "${1:-}" in
+  test)
+    test -s "$served/model.safetensors.index.json"
+    /usr/bin/python3 "$program/download_model.py" --model-dir "$base" --reserve-gib 0 --check-only
+    exec /usr/bin/docker run "${common[@]}" --name deepseek-nccl-local --network=none --hostname=localhost \
+        --env NCCL_SOCKET_IFNAME==lo --env GLOO_SOCKET_IFNAME=lo \
+        -v "$program/preflight.py:/preflight.py:ro" --entrypoint=timeout "$image" \
+        -k 15s 200s torchrun --nnodes=1 --local-addr=127.0.0.1 --rdzv-backend=static --master-addr=127.0.0.1 --nproc-per-node=8 /preflight.py
+    ;;
+  serve)
+    exec /usr/bin/docker run "${common[@]}" --name deepseek-inference --network=host \
+        --env NCCL_SOCKET_IFNAME==lo --env GLOO_SOCKET_IFNAME=lo \
+        --env HOME=/cache --env HF_HOME=/cache/huggingface \
+        --env SGLANG_ENABLE_METRICS=0 --env DO_NOT_TRACK=1 \
+        --env CUDA_DEVICE_ORDER=PCI_BUS_ID --ulimit stack=67108864:67108864 \
+        -v "$base:$base:ro" -v "$served:/model:ro" -v "$root/cache:/cache" \
+        -v "$program/serve.py:/serve.py:ro" -v /etc/deepseek/api-key:/run/secrets/deepseek:ro \
+        --entrypoint=python3 "$image" /serve.py --model-path /model \
+        --served-model-name {{ deepseek_model_id | quote }} --host 127.0.0.1 --port {{ deepseek_api_port | int }} \
+        --tp 8 --ep-size 8 --disable-custom-all-reduce --enforce-disable-flashinfer-allreduce-fusion \
+        --engram-config '{"placement":"gpu","replication":"none","lookup":"all_reduce"}' \
+        --context-length {{ deepseek_context_length | int }} --mem-fraction-static 0.84 \
+        --kv-cache-dtype fp8_e4m3 --fp8-gemm-backend flashinfer_cutlass \
+        --moe-runner-backend flashinfer_mxfp4 --max-running-requests 4 --cuda-graph-max-bs-decode 4 \
+        --reasoning-parser auto --tool-call-parser auto --log-level warning
+    ;;
+  *) echo "Expected test or serve" >&2; exit 2 ;;
+esac

@@ -1,0 +1,2 @@
+ansible-core==2.20.12
+ruamel.yaml==0.18.16

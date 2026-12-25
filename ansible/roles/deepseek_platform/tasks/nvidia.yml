@@ -1,0 +1,52 @@
+---
+- name: Install repository tools
+  ansible.builtin.apt:
+    name: [gnupg, python3-apt]
+    state: present
+
+- name: Install CUDA repository key
+  ansible.builtin.get_url:
+    url: https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/3bf863cc.pub
+    dest: /usr/share/keyrings/deepseek-cuda.asc
+    mode: '0644'
+
+- name: Enable Ubuntu 24.04 NVIDIA packages
+  ansible.builtin.apt_repository:
+    repo: deb [arch=amd64 signed-by=/usr/share/keyrings/deepseek-cuda.asc] https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/ /
+    filename: deepseek-cuda
+
+- name: Install the NVIDIA container toolkit
+  ansible.builtin.apt:
+    name: nvidia-container-toolkit
+    state: present
+
+- name: Provision the open kernel driver when missing or outdated
+  when: >-
+    deepseek_probe.results[2].rc != 0 or
+    (deepseek_probe.results[2].stdout_lines | first | default('0')).split('.')[0] | int < deepseek_driver_branch | int
+  block:
+    - name: Install kernel build prerequisites and pin branch
+      ansible.builtin.apt:
+        name: ["linux-headers-{{ ansible_facts.kernel }}", dkms, build-essential, "nvidia-driver-pinning-{{ deepseek_driver_branch }}"]
+        state: present
+    - name: Install the NVIDIA open kernel modules and utilities
+      ansible.builtin.apt:
+        name: nvidia-open
+        state: present
+    - name: Load the newly installed driver
+      ansible.builtin.command: modprobe nvidia_uvm
+      changed_when: false
+      failed_when: false
+    - name: Test runtime driver
+      ansible.builtin.command: nvidia-smi --query-gpu=driver_version --format=csv,noheader
+      register: deepseek_driver
+      changed_when: false
+      failed_when: false
+    - name: Activate new driver when explicitly authorized
+      ansible.builtin.reboot:
+        reboot_timeout: 1200
+      when: deepseek_driver.rc != 0 and deepseek_allow_reboot | bool
+    - name: Report any required operator reboot
+      ansible.builtin.assert:
+        that: deepseek_driver.rc == 0 or deepseek_allow_reboot | bool
+        fail_msg: Driver activation requires a reboot. Rerun with -e deepseek_allow_reboot=true when safe.

@@ -1,0 +1,103 @@
+---
+- name: Validate the single-host retrieval layout
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname == 'blackwells1'
+      - deepseek_rag_port | int > 1023
+      - deepseek_rag_port | int <= 65535
+      - deepseek_rag_port | int != deepseek_api_port | int
+
+- name: Install Python with the SQLite standard library
+  ansible.builtin.apt:
+    name: [python3, libsqlite3-0, util-linux]
+    state: present
+
+- name: Prepare private retrieval paths
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: deepseek
+    mode: "0750"
+  loop:
+    - {path: "{{ deepseek_install_dir }}/rag", owner: root}
+    - {path: "{{ deepseek_rag_dir }}", owner: deepseek}
+    - {path: "{{ deepseek_rag_dir }}/documents", owner: root}
+
+- name: Install retrieval and OpenAI proxy
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ deepseek_install_dir }}/rag/{{ item }}"
+    owner: root
+    group: deepseek
+    mode: "0640"
+  loop: [retrieval.py, gateway.py]
+
+- name: Install searchable local deployment reference
+  ansible.builtin.copy:
+    content: |
+      # Local DeepSeek deployment
+      The model served on blackwells1 is {{ deepseek_model_id }}.
+      Hermes uses deepseek-rag for answers grounded in local documents.
+      The retrieval index includes Markdown, UTF-8 text and JSONL documents from {{ deepseek_rag_dir }}/documents.
+      Reapply the retrieval role after adding or editing a document to refresh the index.
+    dest: "{{ deepseek_rag_dir }}/documents/deepseek-deployment.md"
+    owner: root
+    group: deepseek
+    mode: "0640"
+
+- name: Require distinct supported document names
+  ansible.builtin.assert:
+    that:
+      - deepseek_rag_sources | map('basename') | unique | length == deepseek_rag_sources | length
+      - "'deepseek-deployment.md' not in (deepseek_rag_sources | map('basename') | map('lower'))"
+      - deepseek_rag_sources | map('lower') | reject('search', '[.](txt|md|jsonl)$') | list | length == 0
+    fail_msg: Use distinct text, Markdown or JSONL files and reserve deepseek-deployment.md.
+
+- name: Copy additional source documents from the controller
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ deepseek_rag_dir }}/documents/{{ item | basename }}"
+    owner: root
+    group: deepseek
+    mode: "0640"
+  loop: "{{ deepseek_rag_sources }}"
+
+- name: Discover optional legacy document snapshot
+  ansible.builtin.stat:
+    path: "{{ deepseek_rag_import }}"
+    get_checksum: false
+  register: rag_legacy
+  when: deepseek_rag_import | length > 0
+
+- name: Preserve a private copy of the old corpus without modifying it
+  ansible.builtin.copy:
+    remote_src: true
+    src: "{{ deepseek_rag_import }}"
+    dest: "{{ deepseek_rag_dir }}/import.sqlite"
+    owner: root
+    group: deepseek
+    mode: "0640"
+    force: false
+  when: rag_legacy.stat.isreg | default(false)
+
+- name: Atomically refresh the index when its inputs change
+  ansible.builtin.command:
+    argv:
+      - /usr/sbin/runuser
+      - -u
+      - deepseek
+      - --
+      - /usr/bin/python3
+      - -B
+      - "{{ deepseek_install_dir }}/rag/retrieval.py"
+      - "{{ deepseek_rag_dir }}"
+  register: rag_index
+  changed_when: rag_index.rc == 0 and (rag_index.stdout | from_json).changed
+  when: not ansible_check_mode
+
+- name: Activate retrieval only with a verified inference server
+  ansible.builtin.include_tasks: activate.yml
+  when:
+    - not deepseek_rag_stage_only | bool
+    - not ansible_check_mode

@@ -1,0 +1,41 @@
+{% set direct = hermes_client_tunnels[0] %}
+model:
+  provider: custom:blackwells1
+  default: {{ direct.model | to_json }}
+  base_url: http://127.0.0.1:{{ direct.local }}/v1
+  api_mode: chat_completions
+  context_length: {{ hermes_client_context_length | int }}
+  key_env: XIAOBOTS_DEEPSEEK_API_KEY
+providers:
+{% for tunnel in hermes_client_tunnels %}
+  {{ tunnel.name }}:
+    base_url: http://127.0.0.1:{{ tunnel.local }}/v1
+    api_mode: chat_completions
+    key_env: XIAOBOTS_DEEPSEEK_API_KEY
+    default_model: {{ tunnel.model | to_json }}
+    models:
+      {{ tunnel.model | to_json }}:
+        context_length: {{ hermes_client_context_length | int }}
+        supports_tools: true
+        supports_vision: true
+        supports_reasoning: true
+        reasoning_efforts: [low, high, xhigh, max]
+{% endfor %}
+agent:
+  image_input_mode: native
+  reasoning_overrides:
+{% for tunnel in hermes_client_tunnels %}
+    {{ tunnel.model | to_json }}: high
+{% endfor %}
+fallback_providers: []
+fallback_model: []
+auxiliary:
+{% for task in ['vision', 'compression', 'approval', 'review', 'mcp', 'title_generation', 'memory_query_rewrite', 'tts_audio_tags', 'voice_chat', 'triage_specifier', 'kanban_decomposer', 'profile_describer', 'goal_judge', 'group_router', 'curator', 'monitor', 'background_review', 'moa_reference', 'moa_aggregator'] %}
+  {{ task }}:
+    provider: custom:blackwells1
+    model: {{ direct.model | to_json }}
+    base_url: http://127.0.0.1:{{ direct.local }}/v1
+    key_env: XIAOBOTS_DEEPSEEK_API_KEY
+    api_mode: chat_completions
+    fallback_chain: []
+{% endfor %}

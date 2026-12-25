@@ -1,0 +1,7 @@
+---
+- name: Serve local retrieval on the inference host
+  hosts: inference
+  become: true
+  gather_facts: true
+  any_errors_fatal: true
+  roles: [deepseek_rag]

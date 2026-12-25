@@ -1,0 +1,72 @@
+---
+- name: Obtain the endpoint credential over authenticated SSH
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/ssh
+      - -o
+      - BatchMode=yes
+      - -o
+      - ForwardAgent=no
+      - -o
+      - ConnectTimeout=15
+      - -o
+      - StrictHostKeyChecking=yes
+      - "{{ hermes_client_server }}"
+      - sudo
+      - -n
+      - cat
+      - "{{ hermes_client_credential_path }}"
+  register: hermes_client_private_key
+  failed_when: >-
+    hermes_client_private_key.rc != 0 or
+    hermes_client_private_key.stdout is not match('^[a-zA-Z0-9_.-]{16,}$')
+  changed_when: false
+  no_log: true
+
+- name: Check each forwarded endpoint advertises its expected model
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ item.local }}/v1/models"
+    headers:
+      Authorization: "Bearer {{ hermes_client_private_key.stdout }}"
+    follow_redirects: none
+    use_proxy: false
+    use_netrc: false
+    timeout: 15
+    status_code: 200
+  loop: "{{ hermes_client_tunnels }}"
+  register: hermes_endpoint
+  until: >-
+    hermes_endpoint.status | default(-1) == 200 and
+    item.model in (hermes_endpoint.json.data | default([]) | map(attribute='id') | list)
+  retries: 3
+  delay: 3
+  no_log: true
+
+- name: Store only the local DeepSeek credential in the shared private environment
+  ansible.builtin.lineinfile:
+    path: "{{ hermes_client_home }}/.env"
+    regexp: '^[ \t]*(?:export[ \t]+)?XIAOBOTS_DEEPSEEK_API_KEY[ \t]*='
+    line: "XIAOBOTS_DEEPSEEK_API_KEY={{ hermes_client_private_key.stdout }}"
+    create: true
+    mode: "0600"
+  no_log: true
+  diff: false
+
+- name: Merge the main, auxiliary and RAG routes preserving unrelated settings
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ role_path }}/files/profile.py"
+      - "{{ hermes_client_home }}/config.yaml"
+    stdin: "{{ lookup('template', 'managed-config.yaml.j2') }}"
+  register: hermes_profile
+  changed_when: hermes_profile.stdout == 'changed'
+
+- name: Verify private streaming chat and a grounded retrieval answer over SSH
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ role_path }}/files/verify.py"
+      - "{{ hermes_client_model }}"
+      - "{{ hermes_client_home }}"
+  changed_when: false

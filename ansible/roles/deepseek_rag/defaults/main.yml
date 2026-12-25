@@ -1,0 +1,6 @@
+---
+deepseek_rag_stage_only: false
+deepseek_rag_dir: "{{ deepseek_root }}/rag"
+# Optional one-time copy of existing documents. A new host needs no previous software or index.
+deepseek_rag_import: /opt/rivah-rag/rivian.sqlite
+deepseek_rag_sources: []

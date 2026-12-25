@@ -1,0 +1,7 @@
+---
+- name: Prepare both GPU nodes
+  hosts: deepseek_nodes
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  roles: [deepseek_platform]

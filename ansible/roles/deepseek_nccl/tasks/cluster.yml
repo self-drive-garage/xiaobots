@@ -1,0 +1,69 @@
+---
+- name: Require both nodes before entering distributed collectives
+  ansible.builtin.assert:
+    that:
+      - ansible_play_hosts | sort == ['blackwells0', 'blackwells1']
+      - ansible_play_batch | sort == ['blackwells0', 'blackwells1']
+
+- name: Check GPU ownership before testing
+  ansible.builtin.command: nvidia-smi --query-compute-apps=pid --format=csv,noheader
+  register: deepseek_gpu_processes
+  changed_when: false
+  failed_when: deepseek_gpu_processes.rc != 0 or deepseek_gpu_processes.stdout | trim | length > 0
+
+- name: Launch eight NCCL ranks on each node together
+  ansible.builtin.command:
+    argv:
+      - docker
+      - run
+      - --rm
+      - --name=deepseek-nccl-preflight
+      - --gpus=all
+      - --network=host
+      - --shm-size=16g
+      - --ulimit=memlock=-1:-1
+      - --env-file=/etc/deepseek/nccl.env
+      - -e
+      - NCCL_DEBUG=INFO
+      - -e
+      - NCCL_DEBUG_SUBSYS=INIT,GRAPH
+      - -v
+      - "{{ deepseek_install_dir }}/preflight.py:/preflight.py:ro"
+      - --entrypoint=timeout
+      - "{{ deepseek_image }}"
+      - -k
+      - 15s
+      - 240s
+      - torchrun
+      - --nnodes=2
+      - --nproc-per-node=8
+      - "--node-rank={{ 0 if inventory_hostname == 'blackwells0' else 1 }}"
+      - "--master-addr={{ hostvars['blackwells0'].deepseek_node_ip }}"
+      - --master-port=29487
+      - /preflight.py
+  register: deepseek_nccl_result
+  async: 300
+  poll: 0
+  changed_when: false
+
+- name: Wait for all ranks and validate checksums
+  ansible.builtin.async_status:
+    jid: "{{ deepseek_nccl_result.ansible_job_id }}"
+  register: deepseek_nccl_status
+  until: deepseek_nccl_status.finished
+  retries: 65
+  delay: 5
+  changed_when: false
+  failed_when: >-
+    deepseek_nccl_status.finished and
+    (deepseek_nccl_status.rc | default(1) != 0 or '"status": "passed"' not in deepseek_nccl_status.stdout)
+
+- name: Report collective test
+  ansible.builtin.debug:
+    msg: "{{ deepseek_nccl_status.stdout_lines | select('search', 'world_size') | list }}"
+
+- name: Remove completed diagnostic job records
+  ansible.builtin.async_status:
+    jid: "{{ deepseek_nccl_result.ansible_job_id }}"
+    mode: cleanup
+  changed_when: false

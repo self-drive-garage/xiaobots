@@ -1,0 +1,23 @@
+[Unit]
+Description=DeepSeek V4.1 Flash 1214 on all eight GPUs
+Requires=docker.service
+After=docker.service network-online.target
+StartLimitIntervalSec=3600
+StartLimitBurst=3
+ConditionPathExists=!/etc/deepseek/training.lock
+
+[Service]
+Type=simple
+# Service inputs {{ deepseek_engine_inputs.results | map(attribute='stat.checksum') | join(' ') }}
+# API key modification time {{ deepseek_key.stat.mtime }}
+ExecStartPre={{ deepseek_install_dir }}/engine.sh test
+ExecStart={{ deepseek_install_dir }}/engine.sh serve
+ExecStop=-/usr/bin/docker stop -t 90 deepseek-inference
+TimeoutStartSec=300
+TimeoutStopSec=120
+Restart=on-failure
+RestartSec=30
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

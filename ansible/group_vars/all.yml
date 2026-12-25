@@ -1,0 +1,16 @@
+---
+deepseek_model_id: deepseek-ai/DeepSeek-V4.1-Flash-1214
+deepseek_revision: "1589ebaad349c28fa53ee02584ff0b48c1728522"
+# lmsysorg/sglang:nightly-dev-20261119-6b374a55, linux/amd64
+deepseek_image: lmsysorg/sglang@sha256:2c0eb5acaf087241f624a8ce30ff72fb3e5247d71c18ef9555330393de2f543b
+deepseek_install_dir: /opt/deepseek
+deepseek_root: /srv/deepseek
+deepseek_model_dir: "{{ deepseek_root }}/model"
+deepseek_serving_model_dir: "{{ deepseek_model_dir }}"
+deepseek_api_port: 8000
+deepseek_rag_port: 18083
+deepseek_context_length: 131072
+deepseek_download_workers: 12
+deepseek_reserve_gib: 60
+deepseek_driver_branch: "610"
+deepseek_allow_reboot: false

@@ -1,0 +1,4 @@
+{"messages":[{"role":"system","content":"Reply with the exact text that follows the colon."},{"role":"user","content":"Repeat: The workshop opens at noon on Wednesday."},{"role":"assistant","content":"The workshop opens at noon on Wednesday."}]}
+{"messages":[{"role":"system","content":"Reply with the exact text that follows the colon."},{"role":"user","content":"Repeat: The library closes at sunset on Friday."},{"role":"assistant","content":"The library closes at sunset on Friday."}]}
+{"messages":[{"role":"user","content":"Spell out the first ten positive integers, separated by commas."},{"role":"assistant","content":"one, two, three, four, five, six, seven, eight, nine, ten"}]}
+{"messages":[{"role":"user","content":"List the first ten lowercase letters of the English alphabet, separated by commas."},{"role":"assistant","content":"a, b, c, d, e, f, g, h, i, j"}]}

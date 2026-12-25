@@ -1,0 +1,10 @@
+---
+- name: Provision the native DeepSeek Hermes client on this Mac
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: true
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  roles:
+    - hermes_client
