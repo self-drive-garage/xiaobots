@@ -13,6 +13,7 @@
 #include "platform/powerray/camera/picture_reader.hpp"
 #include "platform/powerray/messages/camera.hpp"
 #include "platform/powerray/messages/rover.hpp"
+#include "platform/powerray/replay/recorded_stream.hpp"
 #include "robotics/runtime/component.hpp"
 
 namespace xiaobots::powerray {
@@ -52,6 +53,7 @@ private:
     void AddTimes(std::span<const std::uint8_t> text);
     void SetStatus(const CameraStatus& status);
 
+    runtime::Output<VideoStream> stream_output_;
     runtime::Output<VideoFrame> frame_;
     runtime::Output<CameraStatus> status_;
     runtime::Output<SourceInfo> info_;
@@ -60,6 +62,7 @@ private:
     std::deque<File> files_;
     std::map<std::string, Moment> interruptions_;  // by the name of the file that ended
     std::optional<Moment> next_;
+    std::optional<RecordedStream> stream_;  // if someone listens to it
 
     std::optional<Ffmpeg> ffmpeg_;
     PictureReader pictures_;

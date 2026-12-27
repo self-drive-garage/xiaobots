@@ -21,6 +21,7 @@ std::string DescribeMode(const std::string& mode) {
                                    dag.at("description").get<std::string>());
     for (const auto& [name, value] : dag.at("arguments").items()) {
         const std::string preset = value.is_null()     ? "needed"
+                                   : value == ""       ? "optional"
                                    : value.is_string() ? "default " + value.get<std::string>()
                                                        : "default " + value.dump();
         text += std::format("    --{:<12}{}\n", name, preset);

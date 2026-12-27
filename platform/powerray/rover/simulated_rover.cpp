@@ -6,6 +6,7 @@
 #include <mutex>
 #include <numbers>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -61,7 +62,7 @@ void SimulatedRover::Start(Time now) {
     info_.Publish(SourceInfo{.simulated = true, .address = {}, .transport = "generated", .interface = {}});
     stream_.Publish({now, RoverConnected{.connection = 1, .simulated = true}});
     writer_.Publish(RoverWriter{.connection = 1, .link = link_});
-    Say("MANUAL CONTROL LOST", now);
+    ReportMotors(now);
 }
 
 void SimulatedRover::Step(Time now) {
@@ -91,7 +92,7 @@ void SimulatedRover::Handle(const Bytes& frame, Time now) {
     const std::span<const std::uint8_t> payload = mavlink::PayloadOf(frame);
     if (id == Id::PvCommand) {
         locked_ = ReadLittleEndian<std::uint16_t>(payload, 0) == mavlink::kLockCommand;
-        Say(locked_ ? "MANUAL CONTROL LOST" : "ARM BOOT", now);
+        ReportMotors(now);
     } else if (id == Id::ManualControl) {
         turn_command_ = StickReport::FromPayload(payload, now).axes[1];
         Send(Id::ManualControl, Bytes(payload.begin(), payload.end()), now);
@@ -142,8 +143,10 @@ void SimulatedRover::Send(Id id, const Bytes& payload, Time now) {
                               {.sequence = sequence_++, .sender = mavlink::kBoard, .id = id, .payload = payload})}});
 }
 
-void SimulatedRover::Say(std::string_view text, Time now) {
+void SimulatedRover::ReportMotors(Time now) {
+    const std::string_view text = locked_ ? "MANUAL CONTROL LOST" : "ARM BOOT";
     Bytes payload(51);
+    payload[0] = locked_ ? 2 : 6;  // MAVLink's numbers for critical and for information
     std::ranges::copy(text, payload.begin() + 1);
     Send(Id::StatusText, payload, now);
 }

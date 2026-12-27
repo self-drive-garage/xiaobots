@@ -51,8 +51,11 @@ cc_library(
     name = "session",
     srcs = ["session.cpp"],
     hdrs = ["session.hpp"],
-    # The replay's tests write recordings with it.
-    visibility = ["//platform/powerray/replay:__pkg__"],
+    # Tests write recordings with it.
+    visibility = [
+        "//platform/powerray/lichtblick:__pkg__",
+        "//platform/powerray/replay:__pkg__",
+    ],
     deps = [
         ":coverage",
         ":files",

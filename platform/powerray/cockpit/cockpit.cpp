@@ -35,6 +35,7 @@ Cockpit::Cockpit(runtime::Setup& setup, OpenWindow open_window)
       recorder_(setup.ports, "recorder", Need::Optional),
       journal_(setup.ports, "journal", Need::Optional),
       proposal_(setup.ports, "proposal", Need::Optional),
+      lichtblick_(setup.ports, "lichtblick", Need::Optional),
       out_(setup.ports),
       title_(setup.settings.Get<std::string>("title", "")),
       open_window_(std::move(open_window)),
@@ -69,7 +70,8 @@ View Cockpit::CollectView(Time now, const Window::Input& input) const {
             .picture = picture_.Get(),
             .recorder = recorder_.connected() ? NewestOf(recorder_) : nullptr,
             .journal = journal_.Get(),
-            .proposal = proposal_.Get()};
+            .proposal = proposal_.Get(),
+            .lichtblick = lichtblick_.Get()};
 }
 
 void Cockpit::Draw(const View& view) {

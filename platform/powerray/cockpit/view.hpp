@@ -3,6 +3,7 @@
 #include "platform/powerray/messages/camera.hpp"
 #include "platform/powerray/messages/control.hpp"
 #include "platform/powerray/messages/events.hpp"
+#include "platform/powerray/messages/lichtblick.hpp"
 #include "platform/powerray/messages/recording.hpp"
 #include "platform/powerray/messages/rover.hpp"
 #include "robotics/runtime/ports.hpp"
@@ -25,6 +26,7 @@ struct View {
     runtime::MessagePtr<RecorderState> recorder;  // when this mode records nothing
     runtime::MessagePtr<JournalState> journal;
     runtime::MessagePtr<MotionProposal> proposal;  // when this mode has no policy
+    runtime::MessagePtr<LichtblickState> lichtblick;
 };
 
 /// What the operator's clicks and keys turn into.

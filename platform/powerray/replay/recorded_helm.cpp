@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 
 #include "robotics/system/user_path.hpp"
 
@@ -9,6 +10,7 @@ namespace xiaobots::powerray {
 
 RecordedHelm::RecordedHelm(runtime::Setup& setup)
     : state_output_(setup.ports, "state"),
+      events_output_(setup.ports, "events"),
       folder_(system::UserPath(setup.settings.Require<std::string>("recording"))) {}
 
 void RecordedHelm::Start(Time) {
@@ -28,6 +30,10 @@ void RecordedHelm::Step(Time now) {
             break;
         }
         Apply(*next_, *due);
+        if (auto event = EventFromJson(*next_)) {
+            event->at = *due;
+            events_output_.Publish(*std::move(event));
+        }
         next_ = events_->Next();
     }
     state_.at = now;

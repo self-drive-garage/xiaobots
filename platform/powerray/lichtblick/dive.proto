@@ -1,0 +1,77 @@
+syntax = "proto3";
+
+// What Lichtblick shows of a dive, and what its MCAP file contains, besides the video and the
+// texts: those use Foxglove's own message types. The README lists all topics.
+//
+// The name of a number says its unit. It is NaN when it is not known, which plots leave out.
+// Only ever add fields here, so that older files stay readable. Import nothing: a file
+// contains only this description.
+package xiaobots.powerray.v1;
+
+message Vector {
+  float x = 1;
+  float y = 2;
+  float z = 3;
+}
+
+// The rover's inertial measurements, in the axes of its board.
+message Imu {
+  uint64 source_time_us = 1;  // on the rover's own clock
+  Vector acceleration_m_s2 = 2;
+  Vector angular_velocity_rad_s = 3;
+  Vector magnetic_field_gauss = 4;
+  float abs_pressure_hpa = 5;
+  float temperature_c = 6;
+}
+
+message Attitude {
+  float roll_deg = 1;
+  float pitch_deg = 2;
+  float yaw_deg = 3;
+}
+
+// Where the rover believes it is: x to the north, y to the east and z down. Unverified.
+message Position {
+  Vector ned_position_m = 1;
+  Vector ned_velocity_m_s = 2;
+}
+
+// Probably the pressure of the water. Unverified.
+message Pressure {
+  float absolute_pressure_kpa_candidate = 1;
+}
+
+message Motor {
+  uint32 rpm = 1;
+}
+
+// Stick positions, in percent of the full travel. Positive is forward, turning right, rising.
+message Sticks {
+  double forward_percent = 1;
+  double right_percent = 2;
+  double up_percent = 3;
+}
+
+// The app's own short-term estimate from the gyro. It drifts slowly.
+message Heading {
+  float yaw_deg = 1;  // positive is to the right
+  float rate_deg_s = 2;
+}
+
+// What the policy proposes. Only the helm decides whether the rover does it.
+message Policy {
+  string name = 1;
+  string status = 2;
+  bool ready = 3;
+  bool engaged = 4;
+  Sticks sticks = 5;
+  float error_deg = 6;
+}
+
+message Helm {
+  string motors = 1;  // such as "Unlocked"
+  bool pilot_enabled = 2;
+  bool policy_enabled = 3;
+  int32 stick_strength_percent = 4;
+  bool light_on = 5;
+}

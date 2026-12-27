@@ -12,6 +12,7 @@
 #include "platform/powerray/messages/camera.hpp"
 #include "platform/powerray/messages/control.hpp"
 #include "platform/powerray/messages/events.hpp"
+#include "platform/powerray/messages/lichtblick.hpp"
 #include "platform/powerray/messages/recording.hpp"
 #include "platform/powerray/messages/rover.hpp"
 #include "robotics/runtime/component.hpp"
@@ -41,6 +42,7 @@ public:
           proposal_(setup.ports, "proposal", runtime::Need::Optional),
           recorder_(setup.ports, "recorder", runtime::Need::Optional),
           journal_(setup.ports, "journal", runtime::Need::Optional),
+          lichtblick_(setup.ports, "lichtblick", runtime::Need::Optional),
           commands_(setup.ports, "commands"),
           recording_(setup.ports, "recording"),
           events_(setup.ports, "events"),
@@ -83,6 +85,7 @@ private:
     runtime::Latest<MotionProposal> proposal_;
     runtime::Latest<RecorderState> recorder_;
     runtime::Latest<JournalState> journal_;
+    runtime::Latest<LichtblickState> lichtblick_;
     runtime::Output<HelmCommand> commands_;
     runtime::Output<RecorderCommand> recording_;
     runtime::Output<Event> events_;

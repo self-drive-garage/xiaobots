@@ -1,0 +1,190 @@
+load("@protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
+load("@protobuf//bazel:proto_library.bzl", "proto_library")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+# Shows the app's data in Lichtblick, live and from MCAP files.
+package(default_visibility = ["//platform/powerray:__subpackages__"])
+
+# The names of these targets must end in _proto: .bazelrc turns our warnings off for them.
+proto_library(
+    name = "dive_proto",
+    srcs = ["dive.proto"],
+)
+
+cc_proto_library(
+    name = "dive_cc_proto",
+    deps = [":dive_proto"],
+)
+
+cc_library(
+    name = "topics",
+    srcs = ["topics.cpp"],
+    hdrs = ["topics.hpp"],
+    deps = [
+        ":dive_cc_proto",
+        "//platform/powerray/camera:access_units",
+        "//platform/powerray/camera:picture_order",
+        "//platform/powerray/messages:camera",
+        "//platform/powerray/messages:control",
+        "//platform/powerray/messages:events",
+        "//platform/powerray/messages:rover",
+        "//platform/powerray/rover:mavlink",
+        "//robotics/runtime:clock",
+        "//third_party/foxglove_sdk",
+        "@nlohmann_json//:json",
+        "@protobuf",
+    ],
+)
+
+cc_library(
+    name = "channels",
+    srcs = ["channels.cpp"],
+    hdrs = ["channels.hpp"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":topics",
+        "//third_party/foxglove_sdk",
+    ],
+)
+
+cc_library(
+    name = "live_view",
+    srcs = ["live_view.cpp"],
+    hdrs = ["live_view.hpp"],
+    deps = [
+        ":channels",
+        ":topics",
+        "//third_party/foxglove_sdk",
+    ],
+)
+
+cc_library(
+    name = "mcap_file",
+    srcs = ["mcap_file.cpp"],
+    hdrs = ["mcap_file.hpp"],
+    deps = [
+        ":channels",
+        ":topics",
+        "//robotics/system:output_file",
+        "//third_party/foxglove_sdk",
+    ],
+)
+
+cc_library(
+    name = "lichtblick",
+    srcs = ["lichtblick.cpp"],
+    hdrs = ["lichtblick.hpp"],
+    deps = [
+        ":live_view",
+        ":mcap_file",
+        ":topics",
+        "//platform/powerray/messages:camera",
+        "//platform/powerray/messages:control",
+        "//platform/powerray/messages:events",
+        "//platform/powerray/messages:lichtblick",
+        "//platform/powerray/messages:recording",
+        "//platform/powerray/messages:rover",
+        "//platform/powerray/replay:recorded_dive",
+        "//robotics/runtime:component",
+        "//robotics/system:user_path",
+    ],
+)
+
+cc_library(
+    name = "testing_viewer",
+    testonly = True,
+    srcs = ["testing_viewer.cpp"],
+    hdrs = ["testing_viewer.hpp"],
+    deps = [
+        "@googletest//:gtest",
+        "@mcap",
+        "@nlohmann_json//:json",
+        "@protobuf",
+        "@protobuf//:json",
+    ],
+)
+
+cc_test(
+    name = "topics_test",
+    size = "small",
+    srcs = ["topics_test.cpp"],
+    data = ["powerray.json"],
+    deps = [
+        ":testing_viewer",
+        ":topics",
+        "//platform/powerray/camera:testing_video",
+        "//platform/powerray/messages:camera",
+        "//platform/powerray/messages:control",
+        "//platform/powerray/messages:events",
+        "//platform/powerray/messages:little_endian",
+        "//platform/powerray/rover:mavlink",
+        "//platform/powerray/rover:telemetry_decoder",
+        "//platform/powerray/rover:testing_frames",
+        "//robotics/system:data_file",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_test(
+    name = "mcap_file_test",
+    size = "small",
+    srcs = ["mcap_file_test.cpp"],
+    deps = [
+        ":mcap_file",
+        ":testing_viewer",
+        ":topics",
+        "//robotics/system/testing:files",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "live_view_test",
+    size = "small",
+    srcs = ["live_view_test.cpp"],
+    # Uses real connections, but only within this computer.
+    tags = ["requires-network"],
+    deps = [
+        ":lichtblick",
+        ":live_view",
+        ":testing_viewer",
+        ":topics",
+        "//platform/powerray/messages:control",
+        "//platform/powerray/messages:lichtblick",
+        "//platform/powerray/messages:little_endian",
+        "//robotics/runtime:clock",
+        "//robotics/runtime/testing:bench",
+        "//robotics/system:file_descriptor",
+        "//robotics/system:tcp",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@nlohmann_json//:json",
+        "@protobuf//:json",
+        "@protobuf//:wrappers_cc_proto",
+    ],
+)
+
+cc_test(
+    name = "lichtblick_test",
+    size = "small",
+    srcs = ["lichtblick_test.cpp"],
+    deps = [
+        ":lichtblick",
+        ":testing_viewer",
+        "//platform/powerray/camera:testing_video",
+        "//platform/powerray/messages:camera",
+        "//platform/powerray/messages:events",
+        "//platform/powerray/messages:lichtblick",
+        "//platform/powerray/messages:recording",
+        "//platform/powerray/recording:session",
+        "//robotics/runtime/testing:bench",
+        "//robotics/system/testing:files",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@nlohmann_json//:json",
+    ],
+)

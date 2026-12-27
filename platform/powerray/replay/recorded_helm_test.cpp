@@ -3,7 +3,9 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include "gtest/gtest.h"
 #include "platform/powerray/messages/events.hpp"
@@ -36,6 +38,7 @@ TEST(RecordedHelmTest, ReportsWhatTheOperatorAndTheHelmDid) {
 
     Bench<RecordedHelm> bench({{"recording", session.folder().string()}});
     auto& output = bench.Receiver<HelmState>("state");
+    auto& events = bench.Receiver<Event>("events");
     const auto state_at = [&](Time time) {
         bench.RunFor(time - bench.clock().Now());
         runtime::MessagePtr<HelmState> last;
@@ -72,6 +75,19 @@ TEST(RecordedHelmTest, ReportsWhatTheOperatorAndTheHelmDid) {
     EXPECT_FALSE(released.can_move);
     EXPECT_EQ(released.motors.note, "Rover reported NOT ACTIVATED.");
     EXPECT_EQ(bench.component().NextWake(), std::nullopt);
+
+    std::vector<std::pair<Time, std::string_view>> log;
+    for (const Event& event : runtime::testing::TakeAll(events)) {
+        log.emplace_back(event.at, Name(event));
+    }
+    EXPECT_EQ(log, (std::vector<std::pair<Time, std::string_view>>{{0ms, "motor_state"},
+                                                                   {100ms, "pilot_enabled"},
+                                                                   {100ms, "pilot_input"},
+                                                                   {200ms, "heading_hold"},
+                                                                   {200ms, "policy_engagement"},
+                                                                   {250ms, "stick_written"},
+                                                                   {300ms, "pilot_released"},
+                                                                   {300ms, "motor_state"}}));
 }
 
 }  // namespace

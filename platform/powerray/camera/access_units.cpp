@@ -21,6 +21,19 @@ bool IsKey(std::span<const std::uint8_t> packet) {
     return has_flags && (packet[5] & 0x40U) != 0;
 }
 
+unsigned IdOf(std::span<const std::uint8_t> packet) { return (packet[1] & 0x1fU) << 8U | packet[2]; }
+
+/// The part of the stream that a packet carries, or nullopt if the packet is damaged.
+std::optional<std::span<const std::uint8_t>> ContentOf(std::span<const std::uint8_t> packet) {
+    const bool has_flags = (packet[3] & 0x20U) != 0;
+    const bool has_content = (packet[3] & 0x10U) != 0;
+    const std::size_t start = has_flags ? 5 + std::size_t{packet[4]} : 4;
+    if (packet[0] != kSync || start > packet.size()) {
+        return std::nullopt;
+    }
+    return packet.subspan(has_content ? start : packet.size());
+}
+
 }  // namespace
 
 std::vector<VideoStream> AccessUnits::Add(std::span<const std::uint8_t> bytes, Time now) {
@@ -42,7 +55,7 @@ std::optional<VideoStream> AccessUnits::AddPacket(std::span<const std::uint8_t> 
         throw std::runtime_error("Misaligned FFmpeg transport stream");
     }
     const bool start = (packet[1] & 0x40U) != 0;
-    const unsigned id = (packet[1] & 0x1fU) << 8U | packet[2];
+    const unsigned id = IdOf(packet);
     if (id != kVideo) {
         if (start && (id == kProgramTable || id == kStreamTable)) {
             std::ranges::copy(packet, (id == kProgramTable ? program_table_ : stream_table_).emplace().begin());
@@ -69,6 +82,33 @@ std::optional<VideoStream> AccessUnits::AddPacket(std::span<const std::uint8_t> 
         unit_.bytes.append_range(packet);
     }
     return complete;
+}
+
+std::optional<Bytes> H264Picture(std::span<const std::uint8_t> unit) {
+    Bytes video;
+    for (; unit.size() >= AccessUnits::kPacket; unit = unit.subspan(AccessUnits::kPacket)) {
+        const std::span<const std::uint8_t> packet = unit.first(AccessUnits::kPacket);
+        const auto content = ContentOf(packet);
+        if (!content) {
+            return std::nullopt;
+        }
+        if (IdOf(packet) == kVideo) {
+            video.append_range(*content);
+        }
+    }
+    // In front of the picture is a header with the camera's time. Its last fixed byte says how
+    // much more of it follows.
+    constexpr std::array<std::uint8_t, 3> kHeaderStart = {0, 0, 1};
+    constexpr std::size_t kFixedHeader = 9;
+    if (!unit.empty() || video.size() < kFixedHeader || !std::ranges::starts_with(video, kHeaderStart)) {
+        return std::nullopt;
+    }
+    const std::size_t header = kFixedHeader + video[kFixedHeader - 1];
+    if (header > video.size()) {
+        return std::nullopt;
+    }
+    video.erase(video.begin(), video.begin() + static_cast<std::ptrdiff_t>(header));
+    return video;
 }
 
 }  // namespace xiaobots::powerray

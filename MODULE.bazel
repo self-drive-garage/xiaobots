@@ -12,8 +12,13 @@ bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.3")
 bazel_dep(name = "imgui", version = "1.93.1")
 bazel_dep(name = "glfw", version = "3.5.1.bcr.1")
 
+# The last one that does not need the rules for Kotlin, Android, Go and Rust, which every
+# build would have to download.
+bazel_dep(name = "protobuf", version = "33.4")
+
 bazel_dep(name = "buildifier_prebuilt", version = "10.3.0.2", dev_dependency = True)
 bazel_dep(name = "googletest", version = "1.18.0.bcr.1", dev_dependency = True)
+bazel_dep(name = "mcap", version = "2.2.0", dev_dependency = True)
 
 python = use_extension("@rules_python//python/extensions:python.bzl", "python")
 python.defaults(python_version = "3.14")
@@ -57,9 +62,9 @@ osx.frameworks(names = [
 
 register_toolchains("@llvm//toolchain:all")
 
-# The two fonts of the PowerRay app's window, from a package that a Rust library publishes.
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
+# The two fonts of the PowerRay app's window, from a package that a Rust library publishes.
 http_archive(
     name = "powerray_fonts",
     build_file_content = 'exports_files(glob(["fonts/*.ttf"]))',
@@ -68,3 +73,27 @@ http_archive(
     type = "tar.gz",
     urls = ["https://static.crates.io/crates/epaint_default_fonts/epaint_default_fonts-0.31.1.crate"],
 )
+
+# Foxglove's library, which Lichtblick understands: live data and MCAP files. It comes ready
+# made for each kind of computer, and Bazel downloads only the one it needs. After a change
+# of the version, try it with Lichtblick: the protocol for live data still changes.
+FOXGLOVE_SDK_VERSION = "0.34.0"
+
+[
+    http_archive(
+        name = "foxglove_sdk_" + computer.replace("-", "_"),
+        build_file = "//third_party/foxglove_sdk:foxglove_sdk.BUILD.bazel",
+        sha256 = sha256,
+        strip_prefix = "foxglove",
+        urls = ["https://github.com/foxglove/foxglove-sdk/releases/download/sdk/v{0}/foxglove-v{0}-cpp-{1}.zip".format(
+            FOXGLOVE_SDK_VERSION,
+            computer,
+        )],
+    )
+    for computer, sha256 in {
+        "aarch64-apple-darwin": "9042db83d5d9840e15f6d824cdac6c1cac2c59a4afb2e54c013602f06809ecac",
+        "aarch64-unknown-linux-gnu": "f01f86c2cde458da9ccd672e12a01fee603bdc24e9f89ad7b6f15a1fc569b4b9",
+        "x86_64-apple-darwin": "ce3c0b4210a6dad413bae7db8849ce64926de99c874fd9b80b3f13072b507727",
+        "x86_64-unknown-linux-gnu": "a4200e6842038f5b86c1c8474f4d9acc0b430d53ef667250c6079b3465e41cc1",
+    }.items()
+]

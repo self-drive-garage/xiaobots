@@ -22,6 +22,7 @@ cc_library(
         "//platform/powerray/messages:camera",
         "//platform/powerray/messages:control",
         "//platform/powerray/messages:events",
+        "//platform/powerray/messages:lichtblick",
         "//platform/powerray/messages:recording",
         "//platform/powerray/messages:rover",
         "//robotics/runtime:component",

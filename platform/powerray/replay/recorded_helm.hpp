@@ -5,6 +5,7 @@
 
 #include "nlohmann/json.hpp"
 #include "platform/powerray/messages/control.hpp"
+#include "platform/powerray/messages/events.hpp"
 #include "platform/powerray/replay/recorded_dive.hpp"
 #include "robotics/runtime/component.hpp"
 
@@ -13,6 +14,8 @@ namespace xiaobots::powerray {
 /// Takes the place of the helm in a replay: it reports again what the operator and the helm
 /// did during the dive. A policy in the same DAG meets the same situations as on the dive,
 /// but nothing it proposes goes anywhere.
+///
+/// Its "events" are the complete log of the dive, and not only what came from the helm.
 ///
 /// Setting: "recording", the folder of one recording.
 class RecordedHelm final : public runtime::Component {
@@ -27,6 +30,7 @@ private:
     void Apply(const nlohmann::json& event, Time at);
 
     runtime::Output<HelmState> state_output_;
+    runtime::Output<Event> events_output_;
 
     const std::filesystem::path folder_;
     std::optional<RecordedDive> dive_;

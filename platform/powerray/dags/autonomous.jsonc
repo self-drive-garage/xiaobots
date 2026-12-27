@@ -19,6 +19,7 @@
             "feedback": {"helm": "helm.state"}
         },
         "helm": {"inputs": {"proposal": "policy.proposal"}},
-        "cockpit": {"feedback": {"proposal": "policy.proposal"}, "config": {"title": "Autonomous"}}
+        "cockpit": {"feedback": {"proposal": "policy.proposal"}, "config": {"title": "Autonomous"}},
+        "lichtblick": {"inputs": {"heading": "heading.estimate", "proposal": "policy.proposal"}}
     }
 }

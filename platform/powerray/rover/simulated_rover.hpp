@@ -4,7 +4,6 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <string_view>
 
 #include "platform/powerray/messages/rover.hpp"
 #include "platform/powerray/rover/mavlink.hpp"
@@ -40,7 +39,8 @@ private:
     void Handle(const Bytes& frame, Time now);
     void SendImu(Time now);
     void Send(mavlink::Id id, const Bytes& payload, Time now);
-    void Say(std::string_view text, Time now);
+    /// Says whether the motors are locked, with the texts of the real board.
+    void ReportMotors(Time now);
 
     runtime::Output<RoverStream> stream_;
     runtime::Output<RoverWriter> writer_;

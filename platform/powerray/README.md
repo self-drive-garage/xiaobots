@@ -13,7 +13,8 @@ one program. What it does depends on the DAG file that it loads:
 ## Run it
 
 Install [Bazelisk](https://github.com/bazelbuild/bazelisk) and FFmpeg (`brew install bazelisk ffmpeg`).
-Bazel downloads the compiler and everything else. Only macOS on Apple silicon has been tried.
+Bazel downloads the compiler and everything else. Only macOS on Apple silicon has been tried, and it has
+to be macOS 15.5 or newer.
 
 ```sh
 bazel run //platform/powerray -- simulation
@@ -25,6 +26,35 @@ bazel run //platform/powerray -- --help
 
 Practise with `simulation` first. Enable the controls, unlock, steer, let go and lock work exactly as
 with the robot, and its recordings are marked as simulated.
+
+## Watch it in Lichtblick
+
+[Lichtblick](https://github.com/lichtblick-suite/lichtblick) is a free viewer for robot data. It shows the
+video, the measurements, the sticks and the log on one time line. Version 1.30 has been tried.
+
+- **The layout:** drop [`powerray.json`](lichtblick/powerray.json) on Lichtblick's window. Once is enough.
+- **Live, in every mode:** choose **Open connection**, **Foxglove WebSocket**, `ws://localhost:8765` and
+  **Open**. Only programs on the same computer can connect, and they can only watch. The app's window says
+  how many do.
+- **A recorded dive:** drop its `.mcap` file on the window. A replay can make a new one, which shows what a
+  changed policy would have done, or what an older recording without such a file contains:
+
+```sh
+bazel run //platform/powerray -- replay --recording ~/Movies/PowerRay/2026-12-06_15-42-07.123456Z --mcap ~/new.mcap --speed 0
+```
+
+| Topic | What it shows |
+| --- | --- |
+| `/camera` | The camera's own H.264 video. |
+| `/log` | What happened, with a level: connections, texts from the rover, unlocks, commands, marks. |
+| `/sticks/sent`, `/sticks/echoed` | The stick positions that left the laptop, and those that the rover repeated. |
+| `/helm` | The motors, who may steer, and the lights. |
+| `/heading`, `/policy` | The estimated heading, and what the policy proposes. Not in `collect`. |
+| `/rover/imu`, `/rover/attitude`, `/rover/position`, `/rover/pressure`, `/rover/motor_0`, … | What the rover measures, as far as it sends it. |
+
+[`dive.proto`](lichtblick/dive.proto) describes the fields. Live times can be a few hundredths of a second
+off, those in a file are exact. Right after it connects, Lichtblick sometimes warns of high frequency topics.
+That is a false alarm.
 
 ## How it is put together
 
@@ -45,7 +75,8 @@ flowchart LR
 
 Each box is a component: a small class that only knows its own inputs and outputs. The DAG file names
 the components, connects them, and puts each one in a lane. Every lane is a thread of its own, so a slow
-disk cannot hold up a stop. The drawing leaves out the journal, which notes every unlock in a file of its own.
+disk cannot hold up a stop. The drawing leaves out two nodes that only listen: the journal, which notes every
+unlock in a file of its own, and the one for Lichtblick.
 
 - Only the **helm** sends anything to the robot. The operator's keys and the policy's proposal both end
   there, and the operator always wins.
@@ -129,6 +160,7 @@ Every dive has its own folder in `~/Movies/PowerRay/`, named after its start in 
 | `telemetry-samples.jsonl` | The decoded MAVLink messages. |
 | `control-events.jsonl` | Commands, sent stick positions, motor and light requests, connections and marks, with up to 256 events from before the start. |
 | `candidate-windows.jsonl` | Uninterrupted stretches of 2 + 6 seconds: what was seen, and how the rover was steered after it. |
+| `<name of the folder>.mcap` | Everything for Lichtblick in one file. It has the video again, so a dive takes twice the space. |
 
 `host_us` is always microseconds since the app started. The exposure time of a picture and the clock of the
 IMU are not aligned with it. The sync movements are there to do that later.

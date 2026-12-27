@@ -12,6 +12,13 @@ cc_library(
 )
 
 cc_library(
+    name = "picture_order",
+    srcs = ["picture_order.cpp"],
+    hdrs = ["picture_order.hpp"],
+    deps = ["//platform/powerray/messages:camera"],
+)
+
+cc_library(
     name = "picture_reader",
     srcs = ["picture_reader.cpp"],
     hdrs = ["picture_reader.hpp"],
@@ -58,12 +65,34 @@ cc_library(
     ],
 )
 
+cc_library(
+    name = "testing_video",
+    testonly = True,
+    hdrs = ["testing_video.hpp"],
+    deps = [
+        ":access_units",
+        "//platform/powerray/messages:camera",
+    ],
+)
+
 cc_test(
     name = "access_units_test",
     size = "small",
     srcs = ["access_units_test.cpp"],
     deps = [
         ":access_units",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "picture_order_test",
+    size = "small",
+    srcs = ["picture_order_test.cpp"],
+    deps = [
+        ":picture_order",
+        ":testing_video",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
     ],
@@ -110,10 +139,14 @@ cc_test(
     size = "small",
     srcs = ["test_pattern_camera_test.cpp"],
     deps = [
+        ":access_units",
         ":test_pattern_camera",
         "//platform/powerray/recording:media_clock",
         "//platform/powerray/testing:ffmpeg_test",
         "//robotics/runtime/testing:bench",
+        "//robotics/system:output_file",
+        "//robotics/system:subprocess",
+        "//robotics/system/testing:files",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
     ],

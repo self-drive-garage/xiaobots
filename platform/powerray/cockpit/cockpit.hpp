@@ -14,6 +14,7 @@
 #include "platform/powerray/cockpit/window.hpp"
 #include "platform/powerray/messages/camera.hpp"
 #include "platform/powerray/messages/control.hpp"
+#include "platform/powerray/messages/lichtblick.hpp"
 #include "platform/powerray/messages/recording.hpp"
 #include "platform/powerray/messages/rover.hpp"
 #include "robotics/runtime/component.hpp"
@@ -50,6 +51,7 @@ private:
     runtime::Latest<RecorderState> recorder_;
     runtime::Latest<JournalState> journal_;
     runtime::Latest<MotionProposal> proposal_;
+    runtime::Latest<LichtblickState> lichtblick_;
     Outbox out_;
 
     const std::string title_;

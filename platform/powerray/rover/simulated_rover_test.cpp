@@ -2,8 +2,12 @@
 
 #include <array>
 #include <chrono>
+#include <string>
+#include <utility>
 #include <variant>
+#include <vector>
 
+#include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "platform/powerray/rover/mavlink.hpp"
 #include "platform/powerray/rover/telemetry_decoder.hpp"
@@ -13,6 +17,8 @@ namespace xiaobots::powerray {
 namespace {
 
 using namespace std::chrono_literals;
+using ::testing::ElementsAre;
+using ::testing::Pair;
 
 /// Reads the simulated rover through the decoder that a real rover uses.
 class SimulatedRoverTest : public ::testing::Test {
@@ -28,7 +34,11 @@ protected:
             if (const auto* connected = std::get_if<RoverConnected>(&message->what)) {
                 decoder.Connected(connected->connection, connected->simulated);
             } else if (const auto* received = std::get_if<RoverBytes>(&message->what)) {
-                decoder.Decode(received->bytes, message->at);
+                for (const TelemetrySample& sample : decoder.Decode(received->bytes, message->at).samples) {
+                    if (sample.type == "STATUSTEXT") {
+                        said.emplace_back(sample.row["severity"].get<int>(), sample.row["text"].get<std::string>());
+                    }
+                }
             }
         }
         return decoder.state();
@@ -40,6 +50,7 @@ protected:
     runtime::Queue<SourceInfo>& info = bench.Receiver<SourceInfo>("info");
     std::shared_ptr<RoverLink> link;
     TelemetryDecoder decoder;
+    std::vector<std::pair<int, std::string>> said;  // with how serious it is
 };
 
 TEST_F(SimulatedRoverTest, AnswersLikeTheRealControlBoard) {
@@ -57,6 +68,7 @@ TEST_F(SimulatedRoverTest, AnswersLikeTheRealControlBoard) {
     EXPECT_EQ(rover.board.locked->value, false);
     EXPECT_EQ(rover.board.light_percent->value, 100);
     EXPECT_EQ(rover.board.stick_echo->axes, (std::array<std::int16_t, 4>{0, 0, 250, 0}));
+    EXPECT_THAT(said, ElementsAre(Pair(2, "MANUAL CONTROL LOST"), Pair(6, "ARM BOOT")));
 }
 
 TEST_F(SimulatedRoverTest, TurnsOnlyWhileItsMotorsAreUnlocked) {

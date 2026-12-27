@@ -1,0 +1,39 @@
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+# The build file for one of Foxglove's archives. The work is done by a library that is written
+# in Rust and comes ready made, with a C interface. The C++ interface around it is compiled
+# here, so that it always fits our compiler and settings.
+
+cc_import(
+    name = "rust_library",
+    static_library = "lib/libfoxglove.a",
+)
+
+cc_library(
+    name = "foxglove_sdk",
+    # remote_access.cpp needs a part of the library that the static one does not have.
+    srcs = glob(
+        [
+            "src/*.cpp",
+            "src/*.hpp",
+        ],
+        exclude = ["src/remote_access.cpp"],
+    ),
+    hdrs = glob(["include/**"]),
+    includes = ["include"],
+    linkopts = select({
+        "@platforms//os:macos": [
+            "-framework CoreFoundation",
+            "-framework IOKit",
+            "-framework Security",
+        ],
+        "//conditions:default": [
+            "-ldl",
+            "-lm",
+            "-lpthread",
+        ],
+    }),
+    visibility = ["//visibility:public"],
+    deps = [":rust_library"],
+)

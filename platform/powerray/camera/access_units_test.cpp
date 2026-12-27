@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <numeric>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <variant>
 #include <vector>
@@ -63,6 +66,49 @@ TEST(AccessUnits, DoesNotCareWhereTheBytesAreCut) {
         }
         ASSERT_EQ(complete.size(), 1U) << size;
         EXPECT_EQ(std::get<VideoUnit>(complete[0].what).bytes, Join(1, 5)) << size;
+    }
+}
+
+/// A packet that carries `content`. Whatever does not fill it is made up for in front of it, the
+/// way FFmpeg does it.
+Bytes PacketWith(const Bytes& content, unsigned id = 256) {
+    Bytes packet(AccessUnits::kPacket, 0xff);
+    packet[0] = 0x47;
+    packet[1] = static_cast<std::uint8_t>(id >> 8U);
+    packet[2] = static_cast<std::uint8_t>(id);
+    const std::size_t unused = packet.size() - 4 - content.size();
+    packet[3] = unused > 0 ? 0x30 : 0x10;
+    if (unused > 0) {
+        packet[4] = static_cast<std::uint8_t>(unused - 1);
+    }
+    std::ranges::copy(content, packet.end() - static_cast<std::ptrdiff_t>(content.size()));
+    return packet;
+}
+
+TEST(H264Picture, IsWhatIsLeftWithoutPacketsTablesAndHeader) {
+    const Bytes header = {0, 0, 1, 0xe0, 0, 0, 0x80, 0x80, 5, 0x21, 0, 1, 0, 1};
+    Bytes picture(300);
+    std::iota(picture.begin(), picture.end(), std::uint8_t{0});
+    Bytes start = header;
+    start.append_range(std::span(picture).first(170));
+    Bytes only_flags = PacketWith({});
+    only_flags[3] = 0x20;
+
+    Bytes unit = PacketWith(Bytes(184), 0);
+    unit.append_range(PacketWith(Bytes(184), 4096));
+    unit.append_range(PacketWith(start));
+    unit.append_range(only_flags);
+    unit.append_range(PacketWith(Bytes(picture.begin() + 170, picture.end())));
+    EXPECT_EQ(H264Picture(unit), picture);
+
+    for (const std::size_t size : {std::size_t{0}, 2 * AccessUnits::kPacket, unit.size() - 1}) {
+        EXPECT_EQ(H264Picture(std::span(unit).first(size)), std::nullopt) << size;
+    }
+    const std::size_t third = 2 * AccessUnits::kPacket;
+    for (const std::size_t damaged : {third, third + 4, third + 6}) {
+        Bytes bytes = unit;
+        bytes[damaged] = 0xfe;
+        EXPECT_EQ(H264Picture(bytes), std::nullopt) << damaged;
     }
 }
 
