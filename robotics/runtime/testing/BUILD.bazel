@@ -1,0 +1,36 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+# Helpers for tests only.
+package(
+    default_testonly = True,
+    default_visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "bench",
+    hdrs = ["bench.hpp"],
+    deps = [
+        "//robotics/runtime:clock",
+        "//robotics/runtime:component",
+        "//robotics/runtime:ports",
+        "//robotics/runtime:settings",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_library(
+    name = "probe",
+    hdrs = ["probe.hpp"],
+    deps = ["//robotics/runtime:component"],
+)
+
+cc_library(
+    name = "test_components",
+    hdrs = ["test_components.hpp"],
+    visibility = ["//robotics/runtime:__pkg__"],
+    deps = [
+        "//robotics/runtime:clock",
+        "//robotics/runtime:component",
+        "//robotics/runtime:ports",
+    ],
+)

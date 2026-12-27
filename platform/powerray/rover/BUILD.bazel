@@ -1,0 +1,183 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+# The rover's protocol, and the sources a rover stream can come from.
+package(default_visibility = ["//platform/powerray:__subpackages__"])
+
+cc_library(
+    name = "mavlink",
+    srcs = ["mavlink.cpp"],
+    hdrs = ["mavlink.hpp"],
+    deps = [
+        "//platform/powerray/messages:control",
+        "//platform/powerray/messages:little_endian",
+        "//platform/powerray/messages:rover",
+    ],
+)
+
+cc_library(
+    name = "imu_timing",
+    srcs = ["imu_timing.cpp"],
+    hdrs = ["imu_timing.hpp"],
+    visibility = ["//visibility:private"],
+    deps = ["//platform/powerray/messages:rover"],
+)
+
+cc_library(
+    name = "telemetry_decoder",
+    srcs = ["telemetry_decoder.cpp"],
+    hdrs = ["telemetry_decoder.hpp"],
+    deps = [
+        ":imu_timing",
+        ":mavlink",
+        "//platform/powerray/messages:little_endian",
+        "//platform/powerray/messages:rover",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_library(
+    name = "telemetry",
+    srcs = ["telemetry.cpp"],
+    hdrs = ["telemetry.hpp"],
+    deps = [
+        ":mavlink",
+        ":telemetry_decoder",
+        "//platform/powerray/messages:events",
+        "//platform/powerray/messages:rover",
+        "//robotics/runtime:component",
+        "//robotics/runtime:ports",
+    ],
+)
+
+cc_library(
+    name = "tcp_rover",
+    srcs = ["tcp_rover.cpp"],
+    hdrs = ["tcp_rover.hpp"],
+    deps = [
+        "//platform/powerray/messages:rover",
+        "//platform/powerray/net:wifi",
+        "//robotics/runtime:clock",
+        "//robotics/runtime:component",
+        "//robotics/runtime:ports",
+        "//robotics/system:file_descriptor",
+        "//robotics/system:tcp",
+    ],
+)
+
+cc_library(
+    name = "simulated_rover",
+    srcs = ["simulated_rover.cpp"],
+    hdrs = ["simulated_rover.hpp"],
+    deps = [
+        ":mavlink",
+        "//platform/powerray/messages:little_endian",
+        "//platform/powerray/messages:rover",
+        "//robotics/runtime:component",
+        "//robotics/runtime:ports",
+    ],
+)
+
+cc_library(
+    name = "testing_frames",
+    testonly = True,
+    hdrs = ["testing_frames.hpp"],
+    deps = [
+        ":mavlink",
+        "//platform/powerray/messages:little_endian",
+        "//platform/powerray/messages:rover",
+    ],
+)
+
+cc_library(
+    name = "testing_link",
+    testonly = True,
+    hdrs = ["testing_link.hpp"],
+    deps = [
+        ":mavlink",
+        "//platform/powerray/messages:rover",
+    ],
+)
+
+cc_test(
+    name = "mavlink_test",
+    size = "small",
+    srcs = ["mavlink_test.cpp"],
+    deps = [
+        ":mavlink",
+        "//platform/powerray/messages:control",
+        "//platform/powerray/messages:rover",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "telemetry_decoder_test",
+    size = "small",
+    srcs = ["telemetry_decoder_test.cpp"],
+    deps = [
+        ":imu_timing",
+        ":mavlink",
+        ":telemetry_decoder",
+        ":testing_frames",
+        "//platform/powerray/messages:little_endian",
+        "//platform/powerray/messages:rover",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_test(
+    name = "telemetry_test",
+    size = "small",
+    srcs = ["telemetry_test.cpp"],
+    deps = [
+        ":telemetry",
+        ":testing_frames",
+        "//platform/powerray/messages:events",
+        "//platform/powerray/messages:rover",
+        "//robotics/runtime:ports",
+        "//robotics/runtime/testing:bench",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "tcp_rover_test",
+    size = "small",
+    srcs = ["tcp_rover_test.cpp"],
+    # Uses real connections, but only within this computer.
+    tags = ["requires-network"],
+    deps = [
+        ":tcp_rover",
+        "//platform/powerray/messages:rover",
+        "//robotics/runtime:clock",
+        "//robotics/runtime:component",
+        "//robotics/runtime:ports",
+        "//robotics/runtime:settings",
+        "//robotics/system:file_descriptor",
+        "//robotics/system:tcp",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_test(
+    name = "simulated_rover_test",
+    size = "small",
+    srcs = ["simulated_rover_test.cpp"],
+    deps = [
+        ":mavlink",
+        ":simulated_rover",
+        ":telemetry_decoder",
+        "//platform/powerray/messages:rover",
+        "//robotics/runtime:ports",
+        "//robotics/runtime/testing:bench",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)

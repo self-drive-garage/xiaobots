@@ -1,0 +1,148 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+# The PowerRay app: one program with a DAG file for each mode.
+#
+#     bazel run //platform/powerray -- simulation
+#     bazel run //platform/powerray -- --help
+package(default_visibility = ["//visibility:private"])
+
+cc_binary(
+    name = "powerray",
+    srcs = ["main.cpp"],
+    deps = [
+        ":command_line",
+        ":components",
+        ":modes",
+        "//platform/powerray/cockpit:desktop_window",
+        "//platform/powerray/net:network_check",
+        "//robotics/runtime:clock",
+        "//robotics/runtime:dag",
+        "//robotics/runtime:executor",
+        "//robotics/runtime:graph",
+        "//robotics/runtime:stop_on_signal",
+    ],
+)
+
+cc_library(
+    name = "command_line",
+    srcs = ["command_line.cpp"],
+    hdrs = ["command_line.hpp"],
+    deps = [
+        ":modes",
+        "//robotics/runtime:dag",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_library(
+    name = "components",
+    srcs = ["components.cpp"],
+    hdrs = ["components.hpp"],
+    deps = [
+        "//platform/powerray/camera:rtsp_camera",
+        "//platform/powerray/camera:test_pattern_camera",
+        "//platform/powerray/cockpit",
+        "//platform/powerray/cockpit:window",
+        "//platform/powerray/control:heading",
+        "//platform/powerray/control:heading_hold",
+        "//platform/powerray/control:helm",
+        "//platform/powerray/recording:recorder",
+        "//platform/powerray/recording:unlock_journal",
+        "//platform/powerray/replay:recorded_camera",
+        "//platform/powerray/replay:recorded_helm",
+        "//platform/powerray/replay:recorded_rover",
+        "//platform/powerray/rover:simulated_rover",
+        "//platform/powerray/rover:tcp_rover",
+        "//platform/powerray/rover:telemetry",
+        "//robotics/runtime:component",
+    ],
+)
+
+cc_library(
+    name = "modes",
+    srcs = ["modes.cpp"],
+    hdrs = ["modes.hpp"],
+    data = ["//platform/powerray/dags"],
+    deps = [
+        "//robotics/system:data_file",
+        "//robotics/system:user_path",
+    ],
+)
+
+cc_test(
+    name = "command_line_test",
+    size = "small",
+    srcs = ["command_line_test.cpp"],
+    deps = [
+        ":command_line",
+        ":modes",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "main_test",
+    size = "small",
+    srcs = ["main_test.cpp"],
+    data = [":powerray"],
+    deps = [
+        "//robotics/system:data_file",
+        "//robotics/system:subprocess",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_test(
+    name = "app_test",
+    size = "small",
+    srcs = ["app_test.cpp"],
+    deps = [
+        ":components",
+        ":modes",
+        "//platform/powerray/cockpit:testing_window",
+        "//platform/powerray/recording:testing_rows",
+        "//platform/powerray/testing:ffmpeg_test",
+        "//robotics/runtime:clock",
+        "//robotics/runtime:dag",
+        "//robotics/runtime:executor",
+        "//robotics/runtime:graph",
+        "//robotics/system/testing:files",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_test(
+    name = "modes_test",
+    size = "small",
+    srcs = ["modes_test.cpp"],
+    deps = [
+        ":components",
+        ":modes",
+        "//platform/powerray/cockpit:window",
+        "//platform/powerray/messages:camera",
+        "//platform/powerray/messages:control",
+        "//platform/powerray/messages:events",
+        "//platform/powerray/messages:rover",
+        "//platform/powerray/recording:capture_check",
+        "//platform/powerray/recording:testing_rows",
+        "//platform/powerray/testing:ffmpeg_test",
+        "//platform/powerray/testing:scripted_operator",
+        "//robotics/runtime:clock",
+        "//robotics/runtime:component",
+        "//robotics/runtime:dag",
+        "//robotics/runtime:executor",
+        "//robotics/runtime:graph",
+        "//robotics/runtime/testing:probe",
+        "//robotics/system/testing:files",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@nlohmann_json//:json",
+    ],
+)

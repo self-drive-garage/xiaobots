@@ -1,0 +1,6 @@
+# One file for each mode of the app. A new file here is a new mode.
+filegroup(
+    name = "dags",
+    srcs = glob(["*.jsonc"]),
+    visibility = ["//platform/powerray:__pkg__"],
+)

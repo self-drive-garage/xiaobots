@@ -1,0 +1,105 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+# Small wrappers around macOS and Linux: files, other programs, and network connections.
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "data_file",
+    srcs = ["data_file.cpp"],
+    hdrs = ["data_file.hpp"],
+    deps = ["@rules_cc//cc/runfiles"],
+)
+
+cc_library(
+    name = "file_descriptor",
+    hdrs = ["file_descriptor.hpp"],
+)
+
+cc_library(
+    name = "output_file",
+    srcs = ["output_file.cpp"],
+    hdrs = ["output_file.hpp"],
+    deps = [":file_descriptor"],
+)
+
+cc_library(
+    name = "subprocess",
+    srcs = ["subprocess.cpp"],
+    hdrs = ["subprocess.hpp"],
+    deps = [":file_descriptor"],
+)
+
+cc_library(
+    name = "tcp",
+    srcs = ["tcp.cpp"],
+    hdrs = ["tcp.hpp"],
+    deps = [":file_descriptor"],
+)
+
+cc_library(
+    name = "user_path",
+    srcs = ["user_path.cpp"],
+    hdrs = ["user_path.hpp"],
+)
+
+cc_test(
+    name = "data_file_test",
+    size = "small",
+    srcs = ["data_file_test.cpp"],
+    data = ["data_file_test.cpp"],
+    deps = [
+        ":data_file",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "output_file_test",
+    size = "small",
+    srcs = ["output_file_test.cpp"],
+    deps = [
+        ":output_file",
+        "//robotics/system/testing:files",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "subprocess_test",
+    size = "small",
+    srcs = ["subprocess_test.cpp"],
+    deps = [
+        ":file_descriptor",
+        ":subprocess",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "tcp_test",
+    size = "small",
+    srcs = ["tcp_test.cpp"],
+    # Uses real connections, but only within this computer.
+    tags = ["requires-network"],
+    deps = [
+        ":file_descriptor",
+        ":tcp",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "user_path_test",
+    size = "small",
+    srcs = ["user_path_test.cpp"],
+    deps = [
+        ":user_path",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)

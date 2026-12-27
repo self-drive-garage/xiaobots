@@ -1,0 +1,30 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+# Helpers for tests only.
+package(
+    default_testonly = True,
+    default_visibility = ["//platform/powerray:__subpackages__"],
+)
+
+cc_library(
+    name = "ffmpeg_test",
+    hdrs = ["ffmpeg_test.hpp"],
+    deps = [
+        "//robotics/system:subprocess",
+        "@googletest//:gtest",
+    ],
+)
+
+cc_library(
+    name = "scripted_operator",
+    hdrs = ["scripted_operator.hpp"],
+    deps = [
+        "//platform/powerray/messages:camera",
+        "//platform/powerray/messages:control",
+        "//platform/powerray/messages:events",
+        "//platform/powerray/messages:recording",
+        "//platform/powerray/messages:rover",
+        "//robotics/runtime:component",
+        "//robotics/runtime:ports",
+    ],
+)

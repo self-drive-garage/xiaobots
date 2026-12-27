@@ -1,0 +1,24 @@
+// Autonomous driving: the same app as data collection, plus the nodes that can steer.
+//
+// The operator switches the policy on, and takes over at any time by touching a control. To
+// use another policy, replace the node "policy": it may read any output, for example
+// "camera.frame", and must publish a "proposal" for the helm.
+{
+    "extends": "collect.jsonc",
+    "description": "Let a policy steer, with the operator in charge. Records everything too.",
+    "nodes": {
+        "heading": {
+            "type": "Heading",
+            "lane": "policy",
+            "inputs": {"imu": "telemetry.imu"}
+        },
+        "policy": {
+            "type": "HeadingHoldPolicy",
+            "lane": "policy",
+            "inputs": {"heading": "heading.estimate"},
+            "feedback": {"helm": "helm.state"}
+        },
+        "helm": {"inputs": {"proposal": "policy.proposal"}},
+        "cockpit": {"feedback": {"proposal": "policy.proposal"}, "config": {"title": "Autonomous"}}
+    }
+}

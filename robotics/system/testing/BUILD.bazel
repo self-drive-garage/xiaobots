@@ -1,0 +1,13 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+# Helpers for tests only.
+package(
+    default_testonly = True,
+    default_visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "files",
+    hdrs = ["files.hpp"],
+    deps = ["@googletest//:gtest"],
+)

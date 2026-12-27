@@ -1,0 +1,16 @@
+load("@rules_python//python:py_binary.bzl", "py_binary")
+
+# bazel run //tools:format
+py_binary(
+    name = "format",
+    srcs = ["format.py"],
+    data = [
+        "@buildifier_prebuilt//:buildifier",
+        "@llvm//tools:clang-format",
+    ],
+    env = {
+        "BUILDIFIER": "$(rlocationpath @buildifier_prebuilt//:buildifier)",
+        "CLANG_FORMAT": "$(rlocationpath @llvm//tools:clang-format)",
+    },
+    deps = ["@rules_python//python/runfiles"],
+)

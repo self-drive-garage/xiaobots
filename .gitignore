@@ -65,4 +65,10 @@ vcpkg_installed/
 
 # test output & cache
 Testing/
+# On a Mac the line above also matches our own "testing" folders.
+!testing/
 .cache/
+
+# Bazel
+/bazel-*
+user.bazelrc

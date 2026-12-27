@@ -1,0 +1,24 @@
+// Replay: a recorded dive goes through the same telemetry, heading and policy nodes again.
+//
+// The policy meets the same situations as during the dive, so a changed policy can be tried
+// on old dives. Nothing it proposes goes anywhere.
+{
+    "extends": "autonomous.jsonc",
+    "description": "Play a recorded dive again, and see what the policy would do.",
+    "clock": "virtual",
+    "speed": "$speed",
+    "arguments": {
+        // The folder of one recording, such as ~/Movies/PowerRay/2026-12-06_15-38-20.123456Z.
+        "recording": null,
+        // 1 is as fast as the dive was, 2 is twice as fast, and 0 does not wait at all.
+        "speed": 1
+    },
+    "nodes": {
+        "camera": {"type": "RecordedCamera", "lane": "main", "config": {"recording": "$recording"}},
+        "rover": {"type": "RecordedRover", "lane": "main", "config": {"recording": "$recording"}},
+        "helm": {"type": "RecordedHelm", "lane": "main", "config": {"recording": "$recording"}},
+        "recorder": null,
+        "journal": null,
+        "cockpit": {"feedback": {"recorder": null, "journal": null}, "config": {"title": "Replay"}}
+    }
+}
