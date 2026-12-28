@@ -1,6 +1,8 @@
 #include "platform/powerray/cockpit/cockpit.hpp"
 
 #include <chrono>
+#include <format>
+#include <stdexcept>
 #include <utility>
 
 #include "imgui/imgui.h"
@@ -22,6 +24,15 @@ runtime::MessagePtr<T> NewestOf(const runtime::Latest<T>& input) {
     return message ? message : std::make_shared<const T>();
 }
 
+Side DriveStickFrom(runtime::Settings& settings) {
+    const auto name = settings.Get<std::string>("drive_stick", "left");
+    const std::optional<Side> side = SideFromName(name);
+    if (!side) {
+        throw std::invalid_argument(std::format("\"drive_stick\" must be left or right, not {}", name));
+    }
+    return *side;
+}
+
 }  // namespace
 
 Cockpit::Cockpit(runtime::Setup& setup, OpenWindow open_window)
@@ -38,7 +49,8 @@ Cockpit::Cockpit(runtime::Setup& setup, OpenWindow open_window)
       out_(setup.ports),
       title_(setup.settings.Get<std::string>("title", "")),
       open_window_(std::move(open_window)),
-      stop_(setup.stop) {}
+      stop_(setup.stop),
+      controls_(DriveStickFrom(setup.settings)) {}
 
 void Cockpit::Start(Time) { window_ = open_window_("PowerRay " + title_); }
 
@@ -50,12 +62,12 @@ void Cockpit::Step(Time now) {
     }
     next_frame_ = now + kFramePeriod;
     const Window::Input input = window_->BeginFrame(now);
-    const View view = CollectView(now, input);
+    View view = CollectView(now, input);
+    if (!view.replay) {
+        view.controller = controls_.Read(input.gamepad, out_, now);
+    }
     if (input.close_requested) {
-        const Situation situation = SituationOf(view);
-        const bool nothing_to_end = situation == Situation::kMotorsOff ||
-                                    (situation == Situation::kNotConnected && !view.helm->motors_may_be_on);
-        if (view.replay || nothing_to_end) {
+        if (view.replay || !MotorsMayBeOn(view)) {
             stop_.request_stop();
         } else {
             dialogs_.AskToLeave();
@@ -109,7 +121,7 @@ void Cockpit::Draw(const View& view) {
                                           .size = {kDetailsWidth, bottom - kTopBarHeight},
                                           .padding = {16.0F, 10.0F},
                                           .scrolls = true});
-        DrawDetails(view, out_, dialogs_);
+        DrawDetails(view, out_, dialogs_, controls_);
     }
     if (view.recorder) {
         dive_card_.Draw(view, dialogs_, {right - kMargin, bottom - kMargin});

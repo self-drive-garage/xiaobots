@@ -49,6 +49,7 @@ public:
           stop_(setup.stop),
           script_(std::move(script)) {
         setup.settings.Get<std::string>("title", "");
+        setup.settings.Get<std::string>("drive_stick", "left");
     }
 
     void Step(Time now) override {

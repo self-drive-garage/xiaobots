@@ -41,7 +41,8 @@ recordings are marked as simulated.
 5. Click **Start dive**. When everyone is clear of the propellers, click **Yes, start the motors**. That one
    step gives you the sticks, sets the gear and unlocks the motors, and the recording starts by itself. If the
    rover refuses, the window says why.
-6. Hold a key, or its button in the window. Letting go centers that stick. The rover can still coast or drift.
+6. Hold a key, or its button in the window, or push a stick of a [game controller](#with-a-game-controller).
+   Letting go centers the rover's stick. The rover can still coast or drift.
 7. **End dive** switches the motors off and ends the recording. The window then says **Complete**, or what is
    missing.
 8. **Check files** reads the whole recording again. Do this before you leave the site, and keep the files even
@@ -58,8 +59,8 @@ recordings are marked as simulated.
 | H | Hold heading, in the autonomous mode |
 | 1 to 7 | Mark a sync movement, pass, departure, recovery, lost edge, found edge or issue |
 
-When another window comes to the front, the app centers the sticks and says **Paused**. The motors stay on. Click
-the window, let go of all keys, and drive on.
+When you steer with the keys and another window comes to the front, the app centers the sticks and says
+**Paused**. The motors stay on. Click the window, let go of all keys, and drive on.
 
 If the handset has started the motors, **Take over** gives the sticks to the laptop. **Give the sticks to the
 handset** in **Details** is the way back.
@@ -67,10 +68,58 @@ handset** in **Details** is the way back.
 Closing the window during a dive ends the dive first. If the handset has the sticks, the window asks before it
 closes, and leaves the motors as they are.
 
+### With a game controller
+
+A PlayStation 4 controller does everything that a dive needs. [Connect it](https://support.apple.com/en-us/111100)
+to the Mac once. After that its PS button brings it back, also during a dive.
+
+![The bar at the bottom of the window while a controller steers](cockpit/controller.png)
+
+| Controller | |
+| --- | --- |
+| Left stick up / down | Forward / back |
+| Right stick up / down | Rise / dive |
+| Either stick left / right | Turn left / right |
+| Circle | Stop, like Space |
+| Direction buttons up / down | More / less power |
+| R1 / L1 | Higher / lower gear |
+| Triangle | Lights |
+| Square | Hold heading, in the autonomous mode |
+| OPTIONS | **Start dive** |
+| Cross, held for one second | **Yes, start the motors** |
+| OPTIONS, held for one second | **End dive**, also one that the handset has started |
+| OPTIONS, pressed briefly | **Take over** from the handset |
+
+The farther you push a stick, the more the rover's stick moves, up to the chosen power. On the rover's own handset,
+the right stick drives forward and back. If you are used to that, choose **Right stick** in **Details**, or set
+`drive_stick` in [`collect.jsonc`](dags/collect.jsonc).
+
+- **Either the controller steers or the keys do**, whichever you touched last. The window shows either the sticks or
+  the keys. A movement key takes over at once, even while a stick is pushed or a button hangs.
+- **Another window may be in front** while you drive with the controller, and also when you end the dive with it.
+  **Start dive** and **Take over** need the app's window in front, and so do the keys.
+- **If the controller goes away**, the app centers the rover's sticks, switches the policy off and says so. But when
+  its radio link breaks, because you walked too far or its battery is empty, macOS needs time to notice. Until then
+  its sticks and buttons count as they were. Bluetooth's default is
+  [20 seconds](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html).
+  Nobody has measured it here yet. So stay close to the laptop and keep the app's window in front. If the rover does
+  not stop, press Space or a movement key.
+- **macOS switches off a controller that nobody has touched for 15 minutes.** Charge it before a trip, because the
+  app does not show its battery.
+- **Press the PS button only to bring the controller back.** While it is connected, macOS may
+  [open its Games app or Spotlight](https://support.apple.com/en-us/105118) with that button. You can still drive and
+  end the dive then.
+- **With several controllers**, the first that the app finds steers.
+- Marks, notes, **Record** and **Give the sticks to the handset** stay on the laptop.
+
+It has not steered the real rover yet. Other controllers that [GLFW](https://www.glfw.org) knows should work too, but
+nobody has tried one.
+
 ### Power and gear
 
-**Power** is how far a key moves the stick. **Gear** is the rover's own speed setting: 1, 2 or 4 knots, says page
-16 of the [manual](https://asset.conrad.com/media10/add/160267/c1/-/ml/001785519ML01/001785519ML01-ml.pdf).
+**Power** is how far a key moves the rover's stick, or a controller's stick that is pushed all the way. **Gear** is
+the rover's own speed setting: 1, 2 or 4 knots, says page 16 of the
+[manual](https://asset.conrad.com/media10/add/160267/c1/-/ml/001785519ML01/001785519ML01-ml.pdf).
 Without a command the rover stays in Low, and hardly moves against a current.
 
 The app starts with 75% and Medium. [`collect.jsonc`](dags/collect.jsonc) sets that, and the window can change both
@@ -81,16 +130,16 @@ driver's author found High unstable and hard to steer. Try each gear in calm wat
 
 ### If something does not work
 
-- **The keys do nothing:** the state at the top left and the message over the picture say why.
+- **The keys or the controller do nothing:** the state at the top left and the message over the picture say why.
 - **The rover does not do what you steer:** compare **Sent** and **The rover heard** in **Details**. The first is
   what left the laptop, the second what the rover repeats. A connected handset also causes echoes.
 - **The rover does not start:** the `unlock-<time>.jsonl` files next to the dives note every request, every
   answer of the rover and every lost connection.
 - **The connection breaks off during a dive:** a rover that hears nothing centers its sticks by itself, but its
   motors may stay on. The app connects again on its own. Then **Take over** goes on with the dive, and **End dive**
-  switches the motors off. You can click **End dive** while the rover is silent too, but nobody knows whether that
+  switches the motors off. You can choose **End dive** while the rover is silent too, but nobody knows whether that
   worked until it reports again.
-- **The rover is on its side:** let go of the keys until it is upright. While it lies on its side, **Rise** and
+- **The rover is on its side:** let go of the controls until it is upright. While it lies on its side, **Rise** and
   **Dive** push it sideways.
 - **Damaged pictures:** try `--transport tcp`. Check the delay of the picture before you drive.
 - **The wrong network adapter:** name the right one, for example `--interface en0`.
@@ -100,14 +149,14 @@ driver's author found High unstable and hard to steer. Try each gear in calm wat
 
 ### The heading hold is experimental
 
-**Hold heading**, in the autonomous mode, turns the bow back when nobody touches a movement key. It uses the
-heading that the rover works out itself. Nobody has checked yet whether its 0° is north, which does not matter
-here. It cannot correct a roll or a sideways drift, and does not hold the depth.
+**Hold heading**, in the autonomous mode, turns the bow back when nobody steers. It uses the heading that the rover
+works out itself. Nobody has checked yet whether its 0° is north, which does not matter here. It cannot correct a
+roll or a sideways drift, and does not hold the depth.
 
 It has never steered the real rover. For the first try choose calm, open water with a fixed landmark, no one
-near, and 15% in **Details** as the most that the policy may push the sticks. Any movement key takes over, and
-Space ends it. It waits while the rover leans more than 45° to a side or 60° forward or back. It gives up at an
-error of 30°, after three seconds at its limit, or if turning does not help.
+near, and 15% in **Details** as the most that the policy may push the sticks. Any movement key or stick takes over,
+and Space or the circle ends it. It waits while the rover leans more than 45° to a side or 60° forward or back. It
+gives up at an error of 30°, after three seconds at its limit, or if turning does not help.
 
 ## Watch it in Lichtblick
 
@@ -162,7 +211,7 @@ the components, connects them, and puts each one in a lane. Every lane is a thre
 disk cannot hold up a stop. The drawing leaves out two nodes that only listen: the journal, which notes every
 unlock in a file of its own, and the one for Lichtblick.
 
-- Only the **helm** sends anything to the robot. The operator's keys and the policy's proposal both end
+- Only the **helm** sends anything to the robot. What the operator does and what the policy proposes both end
   there, and the operator always wins.
 - `autonomous` adds the heading and policy nodes to `collect`. `simulation` and `replay` exchange the
   nodes that touch the robot, and run on a virtual clock. All other nodes are the same code.
@@ -204,6 +253,7 @@ before are usable.
 
 Recordings made before version 1.1.0 call the depth `ned_velocity_m_s[2]`, and leave out the battery, the gear
 and the state of the motors. The bytes in `telemetry.bin` have all of it, so a replay shows it for them too.
+Since version 1.2.0 the values of `pilot_input` can be fractions, because a controller's stick moves gradually.
 
 To check a dive later:
 

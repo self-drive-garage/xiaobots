@@ -26,6 +26,8 @@ enum class Situation : std::uint8_t {
     kEnding,
 };
 Situation SituationOf(const View& view);
+/// The motors are on, or about to start, or nobody knows. So there is something to end.
+bool MotorsMayBeOn(const View& view);
 /// In one or two words.
 std::string_view Name(Situation situation);
 Level LevelOf(Situation situation);
@@ -54,7 +56,7 @@ private:
 class Alerts {
 public:
     /// Call it for every frame. The most important alert comes first. `pushed_in_vain` is true
-    /// for a moment after a key was pressed that could not move the rover.
+    /// for a moment after a control was touched that could not move the rover.
     std::vector<Alert> Update(const View& view, bool pushed_in_vain);
 
 private:

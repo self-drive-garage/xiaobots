@@ -73,6 +73,7 @@ private:
     bool Reports(Time now) const { return Online(*rover_, now) && Unlocked().has_value(); }
 
     void Handle(const StartDive& command, Time now);
+    void Handle(const TakeOver& command, Time now);
     void Handle(const EndDive& command, Time now);
     void Handle(const StopMoving& command, Time now);
     void Handle(const HandOver& command, Time now);
@@ -82,6 +83,7 @@ private:
     void Handle(const SetAssist& command, Time now);
     void Handle(const SetAssistLimit& command, Time now);
     void Handle(const RequestLight& command, Time now);
+    void TakeSticks(std::uint64_t generation, bool may_unlock, Time now);
     void Refuse(bool locked, std::uint64_t expected_generation, std::string reason, Time now);
     void Tell(std::string text) { problem_ = {.text = std::move(text), .unlocked = Unlocked()}; }
 

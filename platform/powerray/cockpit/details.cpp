@@ -80,6 +80,17 @@ void DrawPolicyLimit(const View& view, Outbox& out) {
     }
 }
 
+void DrawController(const ControllerView& controller, Controls& controls) {
+    static const std::vector<std::string> kSides = {"Left stick", "Right stick"};
+    Row("Connected", controller.name);
+    ui::Paragraph("Forward and back is on the:", ui::Quiet());
+    if (const auto side = ui::Choices("side", kSides, static_cast<std::size_t>(controller.drives), {96.0F, 32.0F})) {
+        controls.Drive(static_cast<Side>(*side));
+    }
+    ui::Hint("Rise and dive is on the other one. Both turn the rover. On its own handset, forward and back is on the "
+             "right stick.");
+}
+
 void DrawMotors(const View& view) {
     const BoardReports& board = view.rover->board;
     for (std::size_t i = 0; i < kMotorNames.size(); ++i) {
@@ -186,13 +197,16 @@ void DrawConnection(const View& view, Dialogs& dialogs) {
 
 }  // namespace
 
-void DrawDetails(const View& view, Outbox& out, Dialogs& dialogs) {
+void DrawDetails(const View& view, Outbox& out, Dialogs& dialogs, Controls& controls) {
     const WhileFree scope(dialogs);
     if (ui::Section("Steering", /*open_at_first=*/true)) {
         DrawSticks(view, out);
         if (!view.helm->policy.empty()) {
             DrawPolicyLimit(view, out);
         }
+    }
+    if (view.controller.connected && ui::Section("Controller", true)) {
+        DrawController(view.controller, controls);
     }
     if (ui::Section("Rover", true)) {
         DrawMotors(view);

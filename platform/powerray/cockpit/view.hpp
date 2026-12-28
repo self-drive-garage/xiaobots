@@ -1,5 +1,6 @@
 #pragma once
 
+#include "platform/powerray/cockpit/controller.hpp"
 #include "platform/powerray/messages/camera.hpp"
 #include "platform/powerray/messages/control.hpp"
 #include "platform/powerray/messages/lichtblick.hpp"
@@ -14,6 +15,7 @@ struct View {
     Time now{};
     bool focused = true;  // the keyboard belongs to this window
     bool replay = false;  // nobody listens to commands
+    ControllerView controller;
 
     runtime::MessagePtr<CameraStatus> camera;
     runtime::MessagePtr<SourceInfo> rover_info;

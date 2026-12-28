@@ -37,9 +37,12 @@ public:
         io.DisplaySize = size;
         io.DeltaTime = std::max(0.001F, std::chrono::duration<float>(now - last_frame_).count());
         last_frame_ = now;
+        if (std::exchange(focused_, input.focused) != input.focused) {
+            io.AddFocusEvent(input.focused);  // Without the focus, Dear ImGui forgets every held key.
+        }
         transcript_.clear();
         ImGui::NewFrame();
-        return std::exchange(input, {.focused = input.focused});
+        return std::exchange(input, {.focused = input.focused, .gamepad = input.gamepad});
     }
 
     void EndFrame() override {
@@ -56,7 +59,7 @@ public:
     const ui::Transcript& shown() const { return transcript_; }
     const std::string& title() const { return title_; }
 
-    Input input;  // What the next frame reports. The focus stays as it is after that.
+    Input input;  // What the next frame reports. The focus and the controller stay as they are after that.
     ImVec2 size = kSmallestWindow;
     std::uint64_t picture_id = 0;
 
@@ -65,6 +68,7 @@ private:
     ui::Style style_;
     ui::Transcript transcript_;
     Time last_frame_{};
+    bool focused_ = true;
 };
 
 /// Uses a PretendWindow like a person: reads what is on it, clicks and presses keys.

@@ -52,6 +52,7 @@ protected:
                   .helm = std::make_shared<const HelmState>(helm),
                   .recorder = std::make_shared<const RecorderState>(recorder)};
         view.replay = replay;
+        view.controller = controller;
         if (picture_at) {
             view.picture = std::make_shared<const VideoFrame>(VideoFrame{.at = *picture_at});
         }
@@ -83,6 +84,7 @@ protected:
     RecorderState recorder;
     std::optional<Time> picture_at = kNow;
     std::optional<JournalState> journal;
+    ControllerView controller;
     bool replay = false;
 };
 
@@ -103,6 +105,8 @@ TEST_F(AssessmentTest, TheRoverItselfSaysWhetherItsMotorsAreOn) {
     EXPECT_EQ(shown(), std::pair("Motors off", Level::kNeutral));
     helm.motor_request = MotorRequest::kUnlock;
     EXPECT_EQ(shown(), std::pair("Starting", Level::kNeutral));
+    helm.steering = false;
+    EXPECT_EQ(shown(), std::pair("Starting", Level::kNeutral)) << "they are about to start, whoever has the sticks";
     helm.motor_request = MotorRequest::kLock;
     EXPECT_EQ(shown(), std::pair("Ending", Level::kNeutral));
 }
@@ -125,7 +129,7 @@ TEST_F(AssessmentTest, ANormalDiveHasNoAlerts) {
 }
 
 TEST_F(AssessmentTest, WarnsWhileTheRoverLiesOnItsSide) {
-    const Alert on_its_side{Level::kCaution, "The rover is on its side. Let go of the keys until it is upright."};
+    const Alert on_its_side{Level::kCaution, "The rover is on its side. Let go of the controls until it is upright."};
     Roll(44.0F);
     EXPECT_THAT(Shown(), IsEmpty());
     Roll(-70.0F);
@@ -187,10 +191,18 @@ TEST_F(AssessmentTest, SaysWhoSteers) {
     EXPECT_THAT(Shown(), IsEmpty()) << "there is nothing to click";
 }
 
-TEST_F(AssessmentTest, SaysThatTheMotorsAreOffWhenAKeyIsPressed) {
+TEST_F(AssessmentTest, SaysWhenTheControllerHasGoneAwayDuringADive) {
+    controller.lost = true;
+    EXPECT_THAT(Shown(), ElementsAre(Alert{Level::kCaution, "The controller has gone away. Press its PS button, or use "
+                                                            "the keys."}));
+    MotorsOff();
+    EXPECT_THAT(Shown(), IsEmpty()) << "between two dives nobody needs it";
+}
+
+TEST_F(AssessmentTest, SaysThatTheMotorsAreOffWhenAControlIsTouched) {
     EXPECT_THAT(Shown(/*pushed_in_vain=*/true), IsEmpty());
     MotorsOff();
-    EXPECT_THAT(Shown(true), ElementsAre(Alert{Level::kNeutral, "The motors are off. Click Start dive first."}));
+    EXPECT_THAT(Shown(true), ElementsAre(Alert{Level::kNeutral, "The motors are off. Start the dive first."}));
 }
 
 TEST_F(AssessmentTest, SaysWhenTheRoverStaysInAnotherGear) {
@@ -252,6 +264,14 @@ TEST_F(AssessmentTest, SaysWhatToLookAtBeforeADive) {
                                                       Check{Level::kCaution, "Water", "Out of the water",
                                                             "The rover starts its motors only under water."},
                                                       Check{Level::kCaution, "Disk", "Room for about 18 minutes", ""}));
+}
+
+TEST_F(AssessmentTest, AControllerIsOnTheListOnlyIfThereIsOne) {
+    MotorsOff();
+    controller = {.connected = true, .name = "Pad", .counts = true};
+    EXPECT_EQ(ChecksBeforeDive(Look()).back(), (Check{Level::kGood, "Controller", "Connected", ""}));
+    controller.counts = false;
+    EXPECT_EQ(ChecksBeforeDive(Look()).back(), (Check{Level::kCaution, "Controller", "Let go of its sticks", ""}));
 }
 
 TEST_F(AssessmentTest, SaysHowToConnect) {

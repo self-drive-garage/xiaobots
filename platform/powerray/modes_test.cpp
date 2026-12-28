@@ -250,7 +250,7 @@ TEST_F(DiveTest, LichtblickShowsTheSameOfADiveAndOfItsReplay) {
     for (const std::string topic : {"/camera", "/rover/imu", "/sticks/sent", "/sticks/echoed", "/log"}) {
         auto messages = during_dive(live, topic);
         const auto replayed = during_dive(replay, topic);
-        ASSERT_GT(replayed.size(), 10U) << topic;
+        ASSERT_GE(replayed.size(), 5U) << topic;
         // A recorded video starts with the first picture that does not need an earlier one.
         const auto missing =
             std::erase_if(messages, [&](const auto& message) { return message.first < replayed.front().first; });

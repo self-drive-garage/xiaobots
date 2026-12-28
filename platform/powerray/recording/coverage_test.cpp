@@ -127,6 +127,24 @@ TEST_F(CoverageTest, OnlyCommandsThatWereSentWhileSteeringCount) {
     EXPECT_EQ((*window)["start_host_us"], 9'100'000);
 }
 
+TEST_F(CoverageTest, OnlyAClearPushCountsAsForwardOrAsATurn) {
+    auto drive = [this, at = Time::zero()](const Motion& motion) mutable {
+        for (int i = 0; i < 10; ++i, at += 100ms) {
+            AddAll(at, motion);
+        }
+    };
+    // A controller's stick is hardly ever pushed exactly straight.
+    drive({.forward = 700, .right = 40});
+    drive({.forward = 700, .right = -400});
+    drive({.forward = 300, .right = 200});
+    drive({.forward = 50, .right = 500});
+    drive({});
+    const CoverageView view = coverage.View(5s);
+    EXPECT_EQ(view.forward, 1s);
+    EXPECT_EQ(view.left, 1s);
+    EXPECT_EQ(view.right, 1s);
+}
+
 TEST_F(CoverageTest, TheCamerasClockMayStartAgainFromZero) {
     coverage.AddVideo(0ms, (std::uint64_t{1} << 33U) - 1800, true);
     coverage.AddVideo(40ms, 1800, false);

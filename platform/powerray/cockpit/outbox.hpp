@@ -7,7 +7,7 @@
 
 namespace xiaobots::powerray {
 
-/// What the operator's clicks and keys turn into.
+/// What the operator's clicks, keys and controller turn into.
 struct Outbox {
     explicit Outbox(runtime::PortTable& ports)
         : commands(ports, "commands"), recording(ports, "recording"), events(ports, "events") {}

@@ -57,10 +57,22 @@ cc_library(
 )
 
 cc_library(
+    name = "glfw_gamepad",
+    srcs = ["glfw_gamepad.cpp"],
+    hdrs = ["glfw_gamepad.hpp"],
+    # GLFW keeps its header in a private target, which this check does not see.
+    features = ["-layering_check"],
+    deps = [
+        ":window",
+        "@glfw",
+    ],
+)
+
+cc_library(
     name = "desktop_window",
     srcs = ["desktop_window.cpp"],
     hdrs = ["desktop_window.hpp"],
-    # GLFW keeps its header in a private target, which this check does not see.
+    # The same as for :glfw_gamepad.
     features = ["-layering_check"],
     linkopts = select({
         "@platforms//os:linux": ["-lGL"],
@@ -68,6 +80,7 @@ cc_library(
     }),
     visibility = ["//platform/powerray:__pkg__"],
     deps = [
+        ":glfw_gamepad",
         ":ui",
         ":window",
         "@glfw",
@@ -85,9 +98,30 @@ cc_library(
 )
 
 cc_library(
+    name = "controller",
+    srcs = ["controller.cpp"],
+    hdrs = ["controller.hpp"],
+    deps = [
+        ":window",
+        "//platform/powerray/messages:control",
+    ],
+)
+
+cc_library(
+    name = "long_press",
+    hdrs = ["long_press.hpp"],
+    deps = [
+        ":controller",
+        ":window",
+        "//platform/powerray/messages:rover",
+    ],
+)
+
+cc_library(
     name = "view",
     hdrs = ["view.hpp"],
     deps = [
+        ":controller",
         "//platform/powerray/messages:camera",
         "//platform/powerray/messages:control",
         "//platform/powerray/messages:lichtblick",
@@ -128,6 +162,8 @@ cc_library(
         "outbox.hpp",
         "picture.cpp",
         "picture.hpp",
+        "sticks.cpp",
+        "sticks.hpp",
         "top_bar.cpp",
         "top_bar.hpp",
     ],
@@ -135,6 +171,8 @@ cc_library(
     visibility = ["//platform/powerray:__pkg__"],
     deps = [
         ":assessment",
+        ":controller",
+        ":long_press",
         ":ui",
         ":view",
         ":window",
@@ -184,6 +222,47 @@ cc_test(
     srcs = ["palette_test.cpp"],
     deps = [
         ":palette",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "controller_test",
+    size = "small",
+    srcs = ["controller_test.cpp"],
+    deps = [
+        ":controller",
+        ":window",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "long_press_test",
+    size = "small",
+    srcs = ["long_press_test.cpp"],
+    deps = [
+        ":controller",
+        ":long_press",
+        ":window",
+        "//platform/powerray/messages:rover",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "glfw_gamepad_test",
+    size = "small",
+    srcs = ["glfw_gamepad_test.cpp"],
+    # The same as for :glfw_gamepad.
+    features = ["-layering_check"],
+    deps = [
+        ":glfw_gamepad",
+        ":window",
+        "@glfw",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
     ],

@@ -6,13 +6,14 @@
 #include <variant>
 
 #include "platform/powerray/cockpit/background_job.hpp"
+#include "platform/powerray/cockpit/long_press.hpp"
 #include "platform/powerray/cockpit/outbox.hpp"
 #include "platform/powerray/cockpit/view.hpp"
 
 namespace xiaobots::powerray {
 
 /// The questions and forms in front of the window. Only one of them is open at a time, and
-/// the keys do not move the rover meanwhile.
+/// nothing moves the rover meanwhile.
 class Dialogs {
 public:
     bool open() const { return !std::holds_alternative<std::monostate>(dialog_); }
@@ -38,6 +39,7 @@ private:
     struct StartQuestion {
         std::uint64_t generation = 0;  // the question belongs to one connection
         bool just_asked = true;
+        LongPress yes = {};
     };
     struct LeaveQuestion {
         bool ending = false;

@@ -112,6 +112,14 @@ struct MotorRequestFailed {
 };
 
 // Piloting.
+struct ControllerConnected {
+    std::string name;
+    XIAOBOTS_EVENT(ControllerConnected, "controller_connected", name)
+};
+struct ControllerLost {
+    std::string name;
+    XIAOBOTS_EVENT(ControllerLost, "controller_lost", name)
+};
 struct PilotEnabled {
     std::uint64_t generation = 0;
     int strength_percent = 0;
@@ -122,7 +130,7 @@ struct PilotReleased {
     std::string reason;
     XIAOBOTS_EVENT(PilotReleased, "pilot_released", generation, reason)
 };
-/// The keys do not count for a while. The laptop keeps the sticks, and centers them.
+/// The controls do not count for a while. The laptop keeps the sticks, and centers them.
 struct PilotPaused {
     std::uint64_t generation = 0;
     std::string reason;
@@ -132,11 +140,12 @@ struct PilotResumed {
     std::uint64_t generation = 0;
     XIAOBOTS_EVENT(PilotResumed, "pilot_resumed", generation)
 };
+/// How far the operator pushes, from -1 to 1. Before version 1.2.0 these were whole numbers.
 struct PilotInputChanged {
     std::uint64_t generation = 0;
-    int forward = 0;
-    int right = 0;
-    int up = 0;
+    double forward = 0.0;
+    double right = 0.0;
+    double up = 0.0;
     XIAOBOTS_EVENT(PilotInputChanged, "pilot_input", generation, forward, right, up)
 };
 struct StickStrengthSet {
@@ -248,10 +257,10 @@ struct Event {
     Time at{};
     std::variant<TelemetryConnected, TelemetryStale, TelemetryConnectionError, ControlTransportError, BoardStatus,
                  BoardMotorStatus, BoardSpeedGear, UnlockIntent, MotorRequested, MotorRequestRejected, MotorWritten,
-                 MotorRequestFailed, PilotEnabled, PilotReleased, PilotPaused, PilotResumed, PilotInputChanged,
-                 StickStrengthSet, SpeedGearSet, SpeedGearWritten, AssistSet, AssistLimitSet, EngagementChanged,
-                 StickWritten, LightRequested, LightWritten, RecordingPath, RecordingStarted, RecordingStopped,
-                 CollectionMark, VideoWarning, ControlLogOverflow>
+                 MotorRequestFailed, ControllerConnected, ControllerLost, PilotEnabled, PilotReleased, PilotPaused,
+                 PilotResumed, PilotInputChanged, StickStrengthSet, SpeedGearSet, SpeedGearWritten, AssistSet,
+                 AssistLimitSet, EngagementChanged, StickWritten, LightRequested, LightWritten, RecordingPath,
+                 RecordingStarted, RecordingStopped, CollectionMark, VideoWarning, ControlLogOverflow>
         what;
 };
 

@@ -88,7 +88,7 @@ message Policy {
 // What the laptop does. What the rover does is in Status and Mode.
 message Helm {
   bool steering = 1;   // the laptop has the sticks
-  string paused = 2;   // why the keys do not count at the moment, or empty
+  string paused = 2;   // why the controls do not count at the moment, or empty
   bool policy_on = 3;  // the operator has switched the policy on
   int32 stick_strength_percent = 4;
   string speed_gear = 5;  // the one that the operator wants

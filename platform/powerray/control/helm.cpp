@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <format>
 #include <stdexcept>
@@ -31,7 +32,7 @@ Motion Limited(const Motion& motion, int limit) {
 }
 
 Motion FromAxes(const Axes& axes, int strength) {
-    const auto travel = [strength](int axis) { return static_cast<std::int16_t>(axis * strength); };
+    const auto travel = [strength](double axis) { return static_cast<std::int16_t>(std::lround(axis * strength)); };
     return {travel(axes.forward), travel(axes.right), travel(axes.up)};
 }
 
@@ -157,12 +158,20 @@ bool Helm::PolicyReady(Time now) const { return proposal_ && proposal_->ready &&
 
 // ---- Commands --------------------------------------------------------------------------
 
-void Helm::Handle(const StartDive& command, Time now) {
+void Helm::Handle(const StartDive& command, Time now) { TakeSticks(command.generation, /*may_unlock=*/true, now); }
+
+void Helm::Handle(const TakeOver& command, Time now) { TakeSticks(command.generation, /*may_unlock=*/false, now); }
+
+void Helm::TakeSticks(std::uint64_t generation, bool may_unlock, Time now) {
     if (pilot_.session() || motors_.pending() != MotorRequest::kNone) {
         return;  // It has started already, or the motors are being locked right now.
     }
-    if (command.generation != rover_->generation || !Available(now) || !Reports(now)) {
-        Refuse(false, command.generation, "The connection to the rover has changed. Start again.", now);
+    if (generation != rover_->generation || !Available(now) || !Reports(now)) {
+        Refuse(false, generation, "The connection to the rover has changed. Start again.", now);
+        return;
+    }
+    if (!may_unlock && Unlocked() != true) {
+        Refuse(false, generation, "The motors have just been switched off. Start the dive to switch them on.", now);
         return;
     }
     problem_.reset();
@@ -447,7 +456,7 @@ void Helm::PublishState(Time now) {
     if (session) {
         const bool still_held = session->unlocked && session->must_let_go && session->manual;
         state.steering = true;
-        state.paused = session->paused.empty() && still_held ? "let go of all keys first" : session->paused;
+        state.paused = session->paused.empty() && still_held ? "let go of the controls first" : session->paused;
         state.can_move = session->unlocked && state.paused.empty();
         state.axes = session->axes;
         state.assist_on = session->assist;

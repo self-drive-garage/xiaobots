@@ -46,11 +46,12 @@ inline constexpr Time kProposalFresh = std::chrono::milliseconds(500);
 
 // ---- Commands from the operator ------------------------------------------------------------
 
-/// Which way the operator is pushing: -1, 0 or 1 for each axis.
+/// Which way the operator is pushing, and how far: from -1 to 1 for each axis. A key pushes all
+/// the way, and a controller's stick any part of it.
 struct Axes {
-    int forward = 0;
-    int right = 0;
-    int up = 0;
+    double forward = 0.0;
+    double right = 0.0;
+    double up = 0.0;
 
     bool operator==(const Axes&) const = default;
 };
@@ -62,20 +63,25 @@ struct Axes {
 struct StartDive {
     std::uint64_t generation = 0;
 };
+/// Takes the sticks from the handset, and sets the speed gear. Unlike StartDive, it never
+/// switches the motors on: the handset may have switched them off a moment ago.
+struct TakeOver {
+    std::uint64_t generation = 0;
+};
 /// Centers the sticks, gives them back and asks the rover to lock its motors.
 struct EndDive {};
 /// Centers the sticks and switches the policy off. The laptop keeps the sticks, so the next
-/// key moves the rover again.
+/// touch of a control moves the rover again.
 struct StopMoving {};
 /// Gives the sticks back to the handset. The motors stay as they are.
 struct HandOver {};
 /// Sent all the time. If it stops coming, the sticks are centered until it comes again.
 struct PilotInput {
-    Time at{};  // when the keys were read
+    Time at{};  // when the keys and the controller were read
     std::uint64_t generation = 0;
     Axes axes;
     bool all_released = false;
-    /// Why the keys do not count at the moment, such as "another window is in front".
+    /// Why the controls do not count at the moment, such as "another window is in front".
     std::string paused;
 };
 struct SetStickStrength {
@@ -96,8 +102,8 @@ struct RequestLight {
     bool on = false;
 };
 
-using HelmCommand = std::variant<StartDive, EndDive, StopMoving, HandOver, PilotInput, SetStickStrength, SetSpeedGear,
-                                 SetAssist, SetAssistLimit, RequestLight>;
+using HelmCommand = std::variant<StartDive, TakeOver, EndDive, StopMoving, HandOver, PilotInput, SetStickStrength,
+                                 SetSpeedGear, SetAssist, SetAssistLimit, RequestLight>;
 
 // ---- The helm --------------------------------------------------------------------------------
 
@@ -134,9 +140,9 @@ struct HelmState {
     bool can_start = false;  // the rover is there, and the laptop does not have the sticks
     /// The laptop has the sticks. It sends them all the time, centered or not.
     bool steering = false;
-    /// The motors are on too, so that the keys move the rover.
+    /// The motors are on too, so that the controls move the rover.
     bool can_move = false;
-    std::string paused;  // why the keys do not count at the moment, or empty
+    std::string paused;  // why the controls do not count at the moment, or empty
     MotorRequest motor_request = MotorRequest::kNone;
     /// The rover is silent. When it was last heard, its motors were on or about to start.
     bool motors_may_be_on = false;

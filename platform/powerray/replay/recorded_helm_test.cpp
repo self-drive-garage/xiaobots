@@ -24,7 +24,7 @@ TEST(RecordedHelmTest, ReportsWhatTheOperatorAndTheHelmDid) {
     session.AddEvent({50ms, StickStrengthSet{.percent = 50}});
     session.AddEvent({200ms, PilotEnabled{.generation = 1, .strength_percent = 25}});
     session.AddEvent({200ms, SpeedGearWritten{.generation = 1, .gear = "high"}});
-    session.AddEvent({200ms, PilotInputChanged{.generation = 1, .forward = 1, .right = 0, .up = -1}});
+    session.AddEvent({200ms, PilotInputChanged{.generation = 1, .forward = 0.4, .right = 0, .up = -1}});
     session.AddEvent(
         {300ms, AssistSet{.generation = 1, .pilot_session = 1, .enabled = true, .heading_limit_percent = 50}});
     session.AddEvent({300ms, EngagementChanged{.engagement = 7, .limit_percent = 50}});
@@ -58,7 +58,7 @@ TEST(RecordedHelmTest, ReportsWhatTheOperatorAndTheHelmDid) {
     EXPECT_TRUE(by_hand.steering);
     EXPECT_EQ(by_hand.strength_percent, 25);
     EXPECT_EQ(by_hand.gear.chosen, SpeedGear::kHigh);
-    EXPECT_EQ(by_hand.axes, (Axes{.forward = 1, .right = 0, .up = -1}));
+    EXPECT_EQ(by_hand.axes, (Axes{.forward = 0.4, .right = 0, .up = -1}));
     EXPECT_EQ(by_hand.engagement, 0U);
 
     const HelmState with_policy = state_at(260ms);

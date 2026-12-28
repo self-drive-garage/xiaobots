@@ -51,6 +51,12 @@ Check CheckRover(const View& view) {
             "Switch on the rover and its base station, and join the Wi-Fi of the base station."};
 }
 
+Check CheckController(const ControllerView& controller) {
+    // Something may be pushing them, for example in a bag.
+    return controller.counts ? Check{Level::kGood, "Controller", "Connected", ""}
+                             : Check{Level::kCaution, "Controller", "Let go of its sticks", ""};
+}
+
 Check CheckCamera(const View& view) {
     if (PictureIsLive(view)) {
         return {Level::kGood, "Camera", "Live", ""};
@@ -96,13 +102,18 @@ Situation SituationOf(const View& view) {
     if (!Online(*view.rover, view.now) || !unlocked) {
         return Situation::kNotConnected;
     }
-    if (!helm.steering) {
-        return unlocked->value ? Situation::kMotorsOn : Situation::kMotorsOff;
-    }
     if (!unlocked->value) {
         return helm.motor_request == MotorRequest::kUnlock ? Situation::kStarting : Situation::kMotorsOff;
     }
+    if (!helm.steering) {
+        return Situation::kMotorsOn;
+    }
     return helm.paused.empty() ? Situation::kDriving : Situation::kPaused;
+}
+
+bool MotorsMayBeOn(const View& view) {
+    const Situation situation = SituationOf(view);
+    return situation == Situation::kNotConnected ? view.helm->motors_may_be_on : situation != Situation::kMotorsOff;
 }
 
 std::string_view Name(Situation situation) {
@@ -173,7 +184,10 @@ std::vector<Alert> Alerts::Update(const View& view, bool pushed_in_vain) {
     const bool tipped = attitude && Degrees(std::abs(attitude->roll_rad)) > kOnItsSide;
     if (on_its_side_.Update(steering && tipped, view.now)) {
         // Rise and Dive push it sideways then, and more of the same makes it worse.
-        add(Level::kCaution, "The rover is on its side. Let go of the keys until it is upright.");
+        add(Level::kCaution, "The rover is on its side. Let go of the controls until it is upright.");
+    }
+    if (steering && view.controller.lost) {
+        add(Level::kCaution, "The controller has gone away. Press its PS button, or use the keys.");
     }
     const std::optional<Battery> battery = Current(board.battery, view.now);
     if (const int percent = battery ? battery->percent.value_or(100) : 100; percent <= kLowBattery) {
@@ -207,7 +221,7 @@ std::vector<Alert> Alerts::Update(const View& view, bool pushed_in_vain) {
         add(Level::kCaution, WhatTheRoverSays(warning->value));
     }
     if (pushed_in_vain && situation == Situation::kMotorsOff) {
-        add(Level::kNeutral, "The motors are off. Click Start dive first.");
+        add(Level::kNeutral, "The motors are off. Start the dive first.");
     }
     std::ranges::stable_sort(alerts, std::ranges::greater(), &Alert::level);
     return alerts;
@@ -223,6 +237,9 @@ std::vector<Check> ChecksBeforeDive(const View& view) {
     }
     if (view.recorder && view.recorder->free_bytes) {
         checks.push_back(CheckDisk(*view.recorder->free_bytes));
+    }
+    if (view.controller.connected) {
+        checks.push_back(CheckController(view.controller));
     }
     return checks;
 }

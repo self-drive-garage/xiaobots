@@ -13,8 +13,8 @@ using namespace std::chrono_literals;
 TEST(WordsTest, DescribesSticks) {
     EXPECT_EQ(Describe({}), "Centered");
     EXPECT_EQ(Describe({.forward = 250}), "Forward 25%");
-    EXPECT_EQ(Describe({.forward = -500, .right = -125, .up = -1000}), "Back 50% + Left 12.5% + Dive 100%");
-    EXPECT_EQ(Describe({.right = 7, .up = 750}), "Right 0.7% + Rise 75%");
+    EXPECT_EQ(Describe({.forward = -500, .right = -123, .up = -1000}), "Back 50% + Left 12% + Dive 100%");
+    EXPECT_EQ(Describe({.right = 2, .up = 746}), "Right 1% + Rise 75%") << "a little is more than nothing";
 }
 
 TEST(WordsTest, DescribesHowTheRoverLies) {

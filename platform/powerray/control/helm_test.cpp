@@ -66,7 +66,7 @@ protected:
         bench.Step();
     }
     /// Starts a dive with a rover that does what it is asked for, up to the point where the
-    /// keys move it.
+    /// controls move it.
     void Dive() {
         ReportMotors(false);
         Command(StartDive{Generation()});
@@ -82,7 +82,7 @@ protected:
     void SteerIn(std::uint64_t generation, const Axes& axes) {
         Command(PilotInput{.at = Now(), .generation = generation, .axes = axes, .all_released = axes == Axes{}});
     }
-    /// Time passes while the operator keeps the same keys pressed.
+    /// Time passes while the operator holds the controls like this.
     void Hold(const Axes& axes, Time duration) {
         const std::uint64_t generation = Generation();
         for (const Time end = Now() + duration; Now() < end;) {
@@ -90,7 +90,7 @@ protected:
             Wait(25ms);
         }
     }
-    /// Time passes while the window has a reason not to pass the keys on.
+    /// Time passes while the window has a reason not to pass the controls on.
     void Pause(const std::string& reason, Time duration) {
         for (const Time end = Now() + duration; Now() < end;) {
             Command(PilotInput{.at = Now(), .generation = Generation(), .axes = {}, .paused = reason});
@@ -220,7 +220,7 @@ TEST_F(HelmTest, IgnoresAKeyThatWasAlreadyHeldAtTheUnlock) {
     Hold(kForward, 500ms);
     EXPECT_THAT(TakeSticks(), Each(kCentered));
     EXPECT_FALSE(State().can_move);
-    EXPECT_EQ(State().paused, "let go of all keys first");
+    EXPECT_EQ(State().paused, "let go of the controls first");
     Steer({});
     EXPECT_TRUE(State().can_move);
     Hold(kForward, 100ms);
@@ -302,12 +302,33 @@ TEST_F(HelmTest, AStartThatTheRoverDidNotAnswerCannotSwitchItsMotorsOnLater) {
 
 TEST_F(HelmTest, TakesOverFromTheHandsetWithoutAnotherUnlock) {
     ReportMotors(true);
+    // The handset may have started the motors while the laptop still asked its question.
+    for (const HelmCommand& command : {HelmCommand(TakeOver{Generation()}), HelmCommand(StartDive{Generation()})}) {
+        TakeKinds();
+        Command(command);
+        EXPECT_THAT(TakeKinds(), ElementsAre(Id::Heartbeat, Id::ManualControl, Id::SetMode));
+        Steer({});
+        EXPECT_TRUE(State().can_move);
+        Command(command);  // Once more changes nothing.
+        EXPECT_THAT(TakeEvents<PilotEnabled>(), SizeIs(1));
+        Command(HandOver{});
+    }
+}
+
+TEST_F(HelmTest, TakingOverNeverSwitchesTheMotorsOn) {
+    ReportMotors(true);
+    ReportMotors(false);  // The handset switches them off just before the click.
+    TakeEvents();
+    Command(TakeOver{Generation()});
+    EXPECT_FALSE(State().steering);
+    EXPECT_THAT(State().problem, HasSubstr("have just been switched off"));
+    EXPECT_THAT(link->Take(), IsEmpty());
+    EXPECT_THAT(TakeEventNames(), ElementsAre("motor_request_rejected"));
+
     Command(StartDive{Generation()});
-    EXPECT_THAT(TakeKinds(), ElementsAre(Id::Heartbeat, Id::ManualControl, Id::SetMode));
-    Steer({});
-    EXPECT_TRUE(State().can_move);
-    Command(StartDive{Generation()});  // Once more changes nothing.
-    EXPECT_THAT(TakeEvents<PilotEnabled>(), SizeIs(1));
+    Command(TakeOver{Generation()});  // This comes too late to matter.
+    EXPECT_TRUE(State().steering);
+    EXPECT_EQ(State().problem, "");
 }
 
 TEST_F(HelmTest, DoesNotStartBeforeTheRoverHasReportedItsMotors) {
@@ -500,6 +521,17 @@ TEST_F(HelmTest, CentersTheSticksWhenTheInputStopsComing) {
     Hold({}, 50ms);
     Hold(kForward, 100ms);
     EXPECT_EQ(LastSticks(), (Motion{.forward = 750}));
+}
+
+TEST_F(HelmTest, AControllersStickMovesTheRoverAPartOfTheWay) {
+    Dive();
+    Hold({.forward = 0.5, .right = -0.01, .up = 1.0}, 100ms);
+    EXPECT_EQ(LastSticks(), (Motion{.forward = 375, .right = -8, .up = 750}));
+    Command(SetStickStrength{100});
+    Hold({.forward = 0.5, .right = -0.01, .up = 1.0}, 100ms);
+    EXPECT_EQ(LastSticks(), (Motion{.forward = 500, .right = -10, .up = 1000}));
+    Hold({.forward = 7.0, .right = -7.0}, 100ms);
+    EXPECT_EQ(LastSticks(), (Motion{.forward = 1000, .right = -1000})) << "there is nothing beyond the end";
 }
 
 TEST_F(HelmTest, OldInputDoesNotMoveTheRover) {
@@ -878,6 +910,8 @@ class HelmRandomTest : public HelmTest, public ::testing::WithParamInterface<uns
 protected:
     bool Chance(double probability) { return std::bernoulli_distribution(probability)(random); }
     int Pick(int low, int high) { return std::uniform_int_distribution(low, high)(random); }
+    /// All the way like a key, or a part of it like a controller's stick.
+    double Push() { return Chance(0.5) ? Pick(-1, 1) : Pick(-100, 100) / 100.0; }
 
     void RoverLives() {
         if (Chance(0.001)) {
@@ -901,7 +935,7 @@ protected:
 
     void OperatorActs() {
         if (Chance(0.1)) {
-            keys = Chance(0.4) ? Axes{} : Axes{.forward = Pick(-1, 1), .right = Pick(-1, 1), .up = Pick(-1, 1)};
+            controls = Chance(0.4) ? Axes{} : Axes{.forward = Push(), .right = Push(), .up = Push()};
         }
         if (Chance(0.02)) {
             in_front = !in_front;
@@ -909,8 +943,8 @@ protected:
         if (Chance(0.97)) {  // Now and then the window is late.
             input = {.at = Now(), .generation = Generation()};
             if (in_front) {
-                input.axes = keys;
-                input.all_released = keys == Axes{};
+                input.axes = controls;
+                input.all_released = controls == Axes{};
             } else {
                 input.paused = "another window is in front";
             }
@@ -921,6 +955,9 @@ protected:
             Command(StartDive{Generation()});
             Listen();
             may_unlock = false;
+        }
+        if (Chance(0.02)) {
+            Command(TakeOver{Generation()});
         }
         if (Chance(0.02)) {
             Command(SetAssist{Generation(), true});
@@ -980,7 +1017,7 @@ protected:
         const auto& unlocked = decoder.state().board.motors_unlocked;
         EXPECT_TRUE(unlocked && unlocked->value) << "The motors are off";
         EXPECT_TRUE(State().steering) << "The laptop does not have the sticks";
-        EXPECT_TRUE(input.axes != Axes{} || State().assist_on) << "Nobody holds a key, and the policy is off";
+        EXPECT_TRUE(input.axes != Axes{} || State().assist_on) << "Nobody touches a control, and the policy is off";
         EXPECT_EQ(input.paused, "");
         EXPECT_LT(Now() - input.at, 310ms) << "The window is stuck";
     }
@@ -990,7 +1027,7 @@ protected:
     bool motors_on = false;
     Time quiet_until{};
     // The operator.
-    Axes keys;
+    Axes controls;
     bool in_front = true;
     PilotInput input;
     bool may_unlock = false;
