@@ -9,6 +9,7 @@
 #include "platform/powerray/control/heading.hpp"
 #include "platform/powerray/control/heading_hold.hpp"
 #include "platform/powerray/control/helm.hpp"
+#include "platform/powerray/lichtblick/lichtblick.hpp"
 #include "platform/powerray/recording/recorder.hpp"
 #include "platform/powerray/recording/unlock_journal.hpp"
 #include "platform/powerray/replay/recorded_camera.hpp"
@@ -44,6 +45,8 @@ runtime::Registry Components(OpenWindow open_window) {
     // Keeping records.
     registry.Add<Recorder>("Recorder");
     registry.Add<UnlockJournal>("UnlockJournal");
+    // Showing it to others.
+    registry.Add<Lichtblick>("Lichtblick");
     return registry;
 }
 

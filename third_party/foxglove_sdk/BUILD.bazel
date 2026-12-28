@@ -1,0 +1,33 @@
+# Foxglove's library for live data and MCAP files, for the computer that is built for.
+# MODULE.bazel says which version.
+
+exports_files(["foxglove_sdk.BUILD.bazel"])
+
+[
+    config_setting(
+        name = "{}_{}".format(cpu, os),
+        constraint_values = [
+            "@platforms//cpu:" + cpu,
+            "@platforms//os:" + os,
+        ],
+    )
+    for cpu in [
+        "aarch64",
+        "x86_64",
+    ]
+    for os in [
+        "linux",
+        "macos",
+    ]
+]
+
+alias(
+    name = "foxglove_sdk",
+    actual = select({
+        ":aarch64_linux": "@foxglove_sdk_aarch64_unknown_linux_gnu//:foxglove_sdk",
+        ":aarch64_macos": "@foxglove_sdk_aarch64_apple_darwin//:foxglove_sdk",
+        ":x86_64_linux": "@foxglove_sdk_x86_64_unknown_linux_gnu//:foxglove_sdk",
+        ":x86_64_macos": "@foxglove_sdk_x86_64_apple_darwin//:foxglove_sdk",
+    }),
+    visibility = ["//visibility:public"],
+)

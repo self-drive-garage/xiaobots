@@ -71,6 +71,14 @@ protected:
         }
         return last_state;
     }
+    /// What the recorder has told the rest of the app since the last call.
+    std::vector<std::string> TakeAnnounced() {
+        std::vector<std::string> names;
+        while (const auto event = new_events.Pop()) {
+            names.emplace_back(Name(*event));
+        }
+        return names;
+    }
     std::size_t RecordingCount() {
         return static_cast<std::size_t>(std::distance(std::filesystem::directory_iterator(folder), {}));
     }
@@ -99,6 +107,7 @@ TEST_F(RecorderTest, RecordsFromTheUnlockButtonToTheLock) {
     ASSERT_TRUE(State().active);
     EXPECT_EQ(State().active->start, pressed);
     EXPECT_EQ(std::get<RecordingPath>(new_events.Pop()->what).directory, State().active->directory);
+    EXPECT_EQ(TakeAnnounced(), std::vector<std::string>{"recording_started"});
 
     Wait(100ms);
     Log(MotorRequested{.generation = 1, .locked = false});
@@ -123,6 +132,7 @@ TEST_F(RecorderTest, RecordsFromTheUnlockButtonToTheLock) {
               (std::vector<std::string>{"unlock_intent", "recording_path", "recording_started", "motor_requested",
                                         "board_motor_status", "motor_requested", "recording_stopped"}));
     EXPECT_EQ(rows.back()["reason"], "lock_pressed");
+    EXPECT_EQ(TakeAnnounced(), std::vector<std::string>{"recording_stopped"});
 }
 
 TEST_F(RecorderTest, AnUnlockWithTheHandsetStartsARecordingWithAllOfItsBytes) {
@@ -234,10 +244,12 @@ TEST_F(RecorderTest, MarksOnlyTheDiveOnTheScreen) {
     Command(StartRecording{});
     const Time start = State().active->start;
     Wait(1s);
+    TakeAnnounced();
     Command(AddMark{.dive_start = start, .kind = "sync"});
     Command(AddMark{.dive_start = start - 1us, .kind = "issue"});
     EXPECT_EQ(State().active->coverage.marks, 1u);
     EXPECT_EQ(State().active->coverage.syncs, 1u);
+    EXPECT_EQ(TakeAnnounced(), std::vector<std::string>{"collection_mark"});
 }
 
 TEST_F(RecorderTest, UsesTheChosenFolderAndNotes) {

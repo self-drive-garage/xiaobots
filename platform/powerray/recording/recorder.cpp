@@ -78,7 +78,7 @@ void Recorder::HandleWaiting() {
     std::ranges::stable_sort(waiting, {}, [](const auto& item) { return std::pair(item.first, item.second.index()); });
 
     if (session_ && lost_events > 0) {
-        Handle(Event{waiting.empty() ? clock_.Now() : waiting.front().first, ControlLogOverflow{lost_events}});
+        Announce({waiting.empty() ? clock_.Now() : waiting.front().first, ControlLogOverflow{lost_events}});
     }
     if (session_ && lost_video + lost_records > 0) {
         session_->AddError(std::format("The disk was too slow: {} pictures and {} rover messages were lost", lost_video,
@@ -87,6 +87,11 @@ void Recorder::HandleWaiting() {
     for (const auto& [at, message] : waiting) {
         std::visit([&](const auto& what) { Handle(*what); }, message);
     }
+}
+
+void Recorder::Announce(const Event& event) {
+    new_events_.Publish(event);
+    Handle(event);
 }
 
 void Recorder::Handle(const Event& event) {
@@ -154,7 +159,7 @@ void Recorder::Handle(const RecorderCommand& command) {
     } else if (const auto* mark = std::get_if<AddMark>(&command.what)) {
         // A click on an outdated picture must not mark the next dive.
         if (session_ && session_->start() == mark->dive_start) {
-            Handle(Event{command.at, CollectionMark{mark->kind}});
+            Announce({command.at, CollectionMark{mark->kind}});
         }
     } else if (const auto* chosen = std::get_if<SetRecordingFolder>(&command.what)) {
         view_.folder = chosen->folder;
@@ -188,6 +193,7 @@ bool Recorder::StartDive(Time at, const std::string& reason) {
     history_.push_back({at, RecordingPath{.directory = session_->folder().string(), .reason = reason}});
     new_events_.Publish(history_.back());
     history_.push_back({at, RecordingStarted{reason}});
+    new_events_.Publish(history_.back());
     Save("Could not save control log", [&](Session& session) {
         for (const Event& event : std::exchange(history_, {})) {
             session.AddEvent(event);
@@ -207,9 +213,11 @@ void Recorder::FinishDive(Time requested, const std::string& reason, const std::
         session_->AddError(*error);
     }
     RecorderState::Saved result{.directory = session_->folder(), .detail = "", .needs_review = true};
+    const Event stopped{end,
+                        RecordingStopped{.reason = reason, .requested_host_us = requested.count(), .error = error}};
+    new_events_.Publish(stopped);
     try {
-        session_->AddEvent(
-            {end, RecordingStopped{.reason = reason, .requested_host_us = requested.count(), .error = error}});
+        session_->AddEvent(stopped);
     } catch (const std::exception& failure) {
         session_->AddError(std::format("Could not save control log · {}", failure.what()));
     }

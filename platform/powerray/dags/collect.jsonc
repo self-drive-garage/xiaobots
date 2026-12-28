@@ -44,7 +44,8 @@
             "feedback": {
                 "helm": "helm.state",
                 "recorder": "recorder.state",
-                "journal": "journal.state"
+                "journal": "journal.state",
+                "lichtblick": "lichtblick.state"
             },
             "config": {"title": "Collector"}
         },
@@ -84,6 +85,25 @@
                 "events": ["telemetry.events", "cockpit.events", "helm.events", "recorder.events"]
             },
             "config": {"folder": "$output"}
+        },
+
+        // ---- What others can see. In Lichtblick, open a connection of the type "Foxglove
+        // WebSocket" to ws://localhost:8765. While the recorder records, the same goes into an
+        // MCAP file next to its files. That file has the video again, so a dive takes twice the
+        // space; without the input "recorder" there is no such file.
+        "lichtblick": {
+            "type": "Lichtblick",
+            "lane": "lichtblick",
+            "inputs": {
+                "video": "camera.stream",
+                "records": "telemetry.records",
+                "events": [
+                    "telemetry.events", "camera.events", "cockpit.events", "helm.events", "recorder.events"
+                ],
+                "helm": "helm.state",
+                "recorder": "recorder.state"
+            },
+            "config": {"port": 8765}
         }
     }
 }

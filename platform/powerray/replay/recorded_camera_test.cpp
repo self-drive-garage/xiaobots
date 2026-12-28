@@ -38,6 +38,7 @@ int Difference(const VideoFrame& a, const VideoFrame& b) {
 struct Dive {
     std::filesystem::path folder;
     std::vector<VideoFrame> frames;
+    std::vector<VideoStream> stream;
 };
 
 Dive RecordDive() {
@@ -47,21 +48,24 @@ Dive RecordDive() {
     camera.Start();
     camera.RunFor(3s);
 
-    Dive dive{.folder = {}, .frames = TakeAll(frame)};
+    Dive dive{.folder = {}, .frames = TakeAll(frame), .stream = {}};
     Session session(system::testing::NewFolder(), {.start = 0s});
     std::size_t number = 0;
     for (const VideoStream& unit : TakeAll(stream)) {
         if (number == 40) {
             session.InterruptVideo(unit.at, "out of reach");
+            dive.stream.push_back({unit.at, VideoInterrupted{"out of reach"}});
         }
         const Time at = unit.at + (number < 40 ? 0s : 1s);
         session.AddVideo(at, std::get<VideoUnit>(unit.what));
         dive.frames.at(number).at = at;
+        dive.stream.push_back({at, unit.what});
         ++number;
     }
     session.Finish(5s);
     // The second file starts with the first key picture after the pause, number 50.
     dive.frames.erase(dive.frames.begin() + 40, dive.frames.begin() + 50);
+    dive.stream.erase(dive.stream.begin() + 41, dive.stream.begin() + 51);
     dive.folder = session.folder();
     return dive;
 }
@@ -96,6 +100,26 @@ TEST_F(RecordedCameraTest, ShowsEveryPictureAtTheTimeItArrived) {
         texts.push_back(text.text);
     }
     EXPECT_EQ(texts, (std::vector<std::string>{"Connecting", "Live", "Reconnecting · out of reach", "Live"}));
+}
+
+TEST_F(RecordedCameraTest, RepeatsTheVideoExactlyAsItCame) {
+    const Dive dive = RecordDive();
+    Bench<RecordedCamera> bench({{"recording", dive.folder.string()}});
+    auto& output = bench.Receiver<VideoStream>("stream");
+    bench.Start();
+    bench.RunFor(10s);
+    const std::vector<VideoStream> stream = TakeAll(output);
+    ASSERT_EQ(stream.size(), dive.stream.size());
+    for (std::size_t i = 0; i < stream.size(); ++i) {
+        EXPECT_EQ(stream[i].at, dive.stream[i].at) << i;
+        if (const auto* interrupted = std::get_if<VideoInterrupted>(&dive.stream[i].what)) {
+            EXPECT_EQ(std::get<VideoInterrupted>(stream[i].what).reason, interrupted->reason);
+            continue;
+        }
+        const auto& unit = std::get<VideoUnit>(stream[i].what);
+        EXPECT_EQ(unit.key, std::get<VideoUnit>(dive.stream[i].what).key) << i;
+        EXPECT_EQ(unit.bytes, std::get<VideoUnit>(dive.stream[i].what).bytes) << i;
+    }
 }
 
 TEST_F(RecordedCameraTest, KeepsTheTimesRightWhenPicturesAreMissing) {

@@ -26,6 +26,16 @@ std::optional<std::uintmax_t> FreeBytes(std::filesystem::path folder) {
     return error ? std::nullopt : std::optional(space.available);
 }
 
+/// Whether others are watching, and how they can.
+void DrawLichtblick(const LichtblickState& state) {
+    const std::string viewers = state.viewers > 0 ? std::format(" · {}", state.viewers) : "";
+    ui::Text("Lichtblick" + viewers,
+             {.color = state.error.empty() ? ui::kMuted : ui::kAmber, .size = ui::kCaption.size});
+    ui::Hint(!state.error.empty() ? state.error
+                                  : "To watch live, open a connection of the type Foxglove WebSocket to " +
+                                        state.address + " in Lichtblick.");
+}
+
 }  // namespace
 
 void Toolbar::Draw(const View& view, const Outbox& out, RecordingPanel& recording, Checks& checks, bool asking) {
@@ -50,6 +60,10 @@ void Toolbar::Draw(const View& view, const Outbox& out, RecordingPanel& recordin
     if (view.recorder) {
         ui::Beside(kName.size);
         DrawFreeSpace(view.recorder->folder, view.now);
+    }
+    if (view.lichtblick && *view.lichtblick != LichtblickState()) {
+        ui::Beside(kName.size);
+        DrawLichtblick(*view.lichtblick);
     }
 
     const std::string adapter = view.rover_info->interface.empty() ? "unavailable" : view.rover_info->interface;

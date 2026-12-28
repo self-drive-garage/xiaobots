@@ -44,6 +44,7 @@ runtime::DagSpec DagOf(const std::string& mode, const std::map<std::string, std:
     if (camera["type"] == "TestPatternCamera") {
         camera["config"]["size"] = "160x120";  // Saves time.
     }
+    document["nodes"]["lichtblick"]["config"].erase("port");  // The app may be running on this computer.
     return runtime::ParseDag(document, arguments);
 }
 

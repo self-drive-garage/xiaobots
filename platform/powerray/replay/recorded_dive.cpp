@@ -56,4 +56,23 @@ Time RecordedDive::ReplayTime(const json& host_us) const {
     return std::max(Time(host_us.get<Time::rep>()) - start_, Time::zero());
 }
 
+Time RecordedDive::end() const {
+    if (const auto end = manifest_.find("end_host_us"); end != manifest_.end()) {
+        return ReplayTime(*end);
+    }
+    // The app died during the dive. Look for the last thing that it saved.
+    Time last{};
+    for (const char* file : {"video_clock", "wire_clock", "control_events"}) {
+        RowReader rows(FileFor(file));
+        while (const auto row = rows.Next()) {
+            last = std::max(last, ReplayTime(row->at("host_us")));
+        }
+    }
+    return last;
+}
+
+runtime::UtcTime RecordedDive::start_utc() const {
+    return runtime::UtcTime(Time(manifest_.at("start_unix_us").get<Time::rep>()));
+}
+
 }  // namespace xiaobots::powerray

@@ -12,15 +12,19 @@
 #include <stdexcept>
 #include <stop_token>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "nlohmann/json.hpp"
 #include "platform/powerray/cockpit/window.hpp"
 #include "platform/powerray/components.hpp"
+#include "platform/powerray/lichtblick/testing_viewer.hpp"
 #include "platform/powerray/messages/camera.hpp"
 #include "platform/powerray/messages/control.hpp"
 #include "platform/powerray/messages/events.hpp"
+#include "platform/powerray/messages/recording.hpp"
 #include "platform/powerray/messages/rover.hpp"
 #include "platform/powerray/recording/capture_check.hpp"
 #include "platform/powerray/recording/testing_rows.hpp"
@@ -43,6 +47,7 @@ using namespace std::chrono_literals;
 using nlohmann::json;
 using runtime::testing::Probe;
 using runtime::testing::Seen;
+using ::testing::IsSupersetOf;
 using testing::ReadManifest;
 using testing::ReadRows;
 using testing::ScriptedOperator;
@@ -80,6 +85,7 @@ Seens RunMode(const std::string& mode, const std::map<std::string, std::string>&
     if (nodes["camera"]["type"] == "TestPatternCamera") {
         nodes["camera"]["config"]["size"] = "160x120";  // Saves time.
     }
+    nodes["lichtblick"]["config"].erase("port");  // The app may be running on this computer.
     const auto add_probe = [&](const std::string& type, const std::string& source) {
         nodes[type] = {{"type", type}, {"lane", "test"}, {"inputs", {{"in", source}}}};
     };
@@ -131,9 +137,10 @@ std::set<std::string> Different(const std::string& mode, const std::string& othe
 
 TEST(ModesTest, AreOneAppWithAFewDifferentNodes) {
     using Names = std::set<std::string>;
-    EXPECT_EQ(Different("collect", "autonomous"), (Names{"heading", "policy", "helm", "cockpit"}));
+    EXPECT_EQ(Different("collect", "autonomous"), (Names{"heading", "policy", "helm", "cockpit", "lichtblick"}));
     EXPECT_EQ(Different("autonomous", "simulation"), (Names{"camera", "rover"}));
-    EXPECT_EQ(Different("autonomous", "replay"), (Names{"camera", "rover", "helm", "recorder", "journal", "cockpit"}));
+    EXPECT_EQ(Different("autonomous", "replay"),
+              (Names{"camera", "rover", "helm", "recorder", "journal", "cockpit", "lichtblick"}));
 }
 
 /// A dive of 15 seconds: forward by hand, then the policy holds the heading while a current
@@ -146,18 +153,17 @@ const ScriptedOperator::Script kDive = {
     {3s, ScriptedOperator::HoldControls{.forward = 1}},
     {5s, ScriptedOperator::HoldControls{}},
     {5500ms, HelmCommand(SetAssist{.generation = 1, .on = true})},
+    {13s, AddMark{.dive_start = 1s, .kind = "pass"}},
     {14s, ScriptedOperator::HoldControls{.right = -1}},
     {15s, ScriptedOperator::HoldControls{}},
     {16s, HelmCommand(RequestMotors{.generation = 1, .locked = true})},
     {17s, ScriptedOperator::EndRun{}},
 };
 
-using DiveTest = testing::FfmpegTest;
-
-TEST_F(DiveTest, ASimulatedDiveIsCompleteAndTheReplaySeesTheSame) {
+/// Simulates it and returns the folder of its recording.
+std::filesystem::path RecordDive() {
     const std::filesystem::path output = system::testing::NewFolder();
-    const Seens live = RunMode("simulation", {{"output", output.string()}}, kDive);
-
+    RunMode("simulation", {{"output", output.string()}}, kDive);
     std::filesystem::path dive;
     for (const auto& entry : std::filesystem::directory_iterator(output)) {
         if (entry.is_directory()) {
@@ -165,8 +171,14 @@ TEST_F(DiveTest, ASimulatedDiveIsCompleteAndTheReplaySeesTheSame) {
             dive = entry.path();
         }
     }
-    ASSERT_FALSE(dive.empty());
     EXPECT_EQ(dive.filename(), "2026-12-06_15-00-01.000000Z");
+    return dive;
+}
+
+using DiveTest = testing::FfmpegTest;
+
+TEST_F(DiveTest, ASimulatedDiveIsCompleteAndTheReplaySeesTheSame) {
+    const std::filesystem::path dive = RecordDive();
     const json manifest = ReadManifest(dive);
     EXPECT_EQ(manifest["status"], "complete") << manifest.dump(2);
     EXPECT_EQ(manifest["mode"], "simulation");
@@ -209,6 +221,45 @@ TEST_F(DiveTest, ASimulatedDiveIsCompleteAndTheReplaySeesTheSame) {
         ++steered;
     }
     EXPECT_GT(steered, 100U);
+}
+
+TEST_F(DiveTest, LichtblickShowsTheSameOfADiveAndOfItsReplay) {
+    const std::filesystem::path dive = RecordDive();
+    const std::filesystem::path replay_file = dive.parent_path() / "replay.mcap";
+    // It ends without anyone who ends it.
+    RunMode("replay", {{"recording", dive.string()}, {"mcap", replay_file.string()}}, {});
+    const std::vector<testing::Saved> live = testing::ReadMcap(dive / (dive.filename().string() + ".mcap"));
+    const std::vector<testing::Saved> replay = testing::ReadMcap(replay_file);
+
+    const json manifest = ReadManifest(dive);
+    const std::int64_t start_us = manifest["start_unix_us"];
+    const std::int64_t app_start_us = start_us - manifest["start_host_us"].get<std::int64_t>();
+    const std::int64_t end_us = app_start_us + manifest["end_host_us"].get<std::int64_t>();
+    /// The messages of a topic with their times. More than one thing happens at the first and
+    /// at the last moment, and a recording has only a part of that.
+    const auto during_dive = [&](const std::vector<testing::Saved>& messages, const std::string& topic) {
+        std::vector<std::pair<std::int64_t, json>> found;
+        for (const testing::Saved& message : testing::Only(messages, topic)) {
+            const auto at_us = static_cast<std::int64_t>(message.utc_ns / 1000);
+            if (at_us > start_us && at_us < end_us) {
+                found.emplace_back(at_us, message.fields);
+            }
+        }
+        return found;
+    };
+    for (const std::string topic : {"/camera", "/rover/imu", "/sticks/sent", "/sticks/echoed", "/log"}) {
+        const auto messages = during_dive(live, topic);
+        EXPECT_GT(messages.size(), 10U) << topic;
+        EXPECT_TRUE(messages == during_dive(replay, topic)) << topic;
+    }
+    EXPECT_EQ(testing::Only(replay, "/camera").size(), ReadRows(dive / "video-chunks.jsonl").size());
+
+    std::vector<std::string> log;
+    for (const testing::Saved& line : testing::Only(live, "/log")) {
+        log.push_back(line.fields["name"]);
+    }
+    EXPECT_THAT(log, IsSupersetOf({"unlock_intent", "recording_started", "motor_written", "collection_mark",
+                                   "policy_engagement", "recording_stopped"}));
 }
 
 }  // namespace

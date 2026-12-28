@@ -38,4 +38,9 @@ private:
     Time unit_at_{};
 };
 
+/// The compressed picture in the bytes of a VideoUnit, without the transport stream around it:
+/// H.264 with start codes ("Annex B"), as video viewers want it. Returns nullopt if the bytes
+/// are damaged.
+std::optional<Bytes> H264Picture(std::span<const std::uint8_t> unit);
+
 }  // namespace xiaobots::powerray

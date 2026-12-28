@@ -35,6 +35,8 @@ private:
     /// Handles everything that has arrived, in the order in which it happened.
     void HandleWaiting();
     void Handle(const Event& event);
+    /// The same for something that the recorder did itself, which others hear of too.
+    void Announce(const Event& event);
     void Handle(const TelemetryRecord& record);
     void Handle(const VideoStream& video);
     void Handle(const RecorderCommand& command);

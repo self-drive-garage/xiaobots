@@ -39,6 +39,11 @@ cc_library(
 )
 
 cc_library(
+    name = "lichtblick",
+    hdrs = ["lichtblick.hpp"],
+)
+
+cc_library(
     name = "events",
     srcs = ["events.cpp"],
     hdrs = ["events.hpp"],

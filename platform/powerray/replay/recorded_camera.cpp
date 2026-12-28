@@ -36,7 +36,8 @@ std::vector<std::string> Arguments(const std::filesystem::path& file) {
 }  // namespace
 
 RecordedCamera::RecordedCamera(runtime::Setup& setup)
-    : frame_(setup.ports, "frame"),
+    : stream_output_(setup.ports, "stream"),
+      frame_(setup.ports, "frame"),
       status_(setup.ports, "status"),
       info_(setup.ports, "info"),
       folder_(system::UserPath(setup.settings.Require<std::string>("recording"))) {}
@@ -64,11 +65,27 @@ void RecordedCamera::Start(Time) {
                                       .what = CameraStatus{"Reconnecting · " + reason}});
     }
     next_ = ReadNext();
+    if (stream_output_.connected()) {
+        stream_.emplace(dive);
+    }
 }
 
-std::optional<Time> RecordedCamera::NextWake() const { return next_ ? std::optional(next_->at) : std::nullopt; }
+std::optional<Time> RecordedCamera::NextWake() const {
+    std::optional<Time> wake;
+    if (stream_ && stream_->next()) {
+        wake = stream_->next()->at;
+    }
+    if (next_) {
+        wake = wake ? std::min(*wake, next_->at) : next_->at;
+    }
+    return wake;
+}
 
 void RecordedCamera::Step(Time now) {
+    while (stream_ && stream_->next() && stream_->next()->at <= now) {
+        stream_output_.Publish(*stream_->next());
+        stream_->Advance();
+    }
     while (next_ && next_->at <= now) {
         if (auto* frame = std::get_if<VideoFrame>(&next_->what)) {
             frame_.Publish(std::move(*frame));

@@ -1,0 +1,307 @@
+{
+  "configById": {
+    "Image!camera": {
+      "lichtblickPanelTitle": "Camera",
+      "imageMode": {
+        "imageTopic": "/camera"
+      }
+    },
+    "StateTransitions!helm": {
+      "lichtblickPanelTitle": "Who drives",
+      "isSynced": true,
+      "paths": [
+        {
+          "value": "/helm.motors",
+          "label": "Motors",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/helm.pilot_enabled",
+          "label": "Pilot",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/helm.policy_enabled",
+          "label": "Policy",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/policy.status",
+          "label": "Status of the policy",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/helm.light_on",
+          "label": "Lights",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        }
+      ]
+    },
+    "RosOut!log": {
+      "lichtblickPanelTitle": "Log",
+      "topicToRender": "/log",
+      "minLogLevel": 1,
+      "searchTerms": []
+    },
+    "Tab!numbers": {
+      "activeTabIdx": 0,
+      "tabs": [
+        {
+          "title": "Steering",
+          "layout": {
+            "direction": "column",
+            "splitPercentage": 34,
+            "first": "Plot!sticks",
+            "second": {
+              "direction": "column",
+              "splitPercentage": 50,
+              "first": "Plot!heading",
+              "second": "Plot!turning"
+            }
+          }
+        },
+        {
+          "title": "Rover",
+          "layout": {
+            "direction": "column",
+            "splitPercentage": 34,
+            "first": "Plot!motors",
+            "second": {
+              "direction": "column",
+              "splitPercentage": 50,
+              "first": "Plot!pressure",
+              "second": "Plot!acceleration"
+            }
+          }
+        }
+      ]
+    },
+    "Plot!sticks": {
+      "lichtblickPanelTitle": "Sticks, in % of the full travel",
+      "paths": [
+        {
+          "value": "/sticks/sent.forward_percent",
+          "label": "forward",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "color": "#4e98e2",
+          "lineSize": 3
+        },
+        {
+          "value": "/sticks/echoed.forward_percent",
+          "label": "forward, echo",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "color": "#4e98e2"
+        },
+        {
+          "value": "/sticks/sent.right_percent",
+          "label": "right",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "color": "#f5774d",
+          "lineSize": 3
+        },
+        {
+          "value": "/sticks/echoed.right_percent",
+          "label": "right, echo",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "color": "#f5774d"
+        },
+        {
+          "value": "/sticks/sent.up_percent",
+          "label": "up",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "color": "#54b58a",
+          "lineSize": 3
+        },
+        {
+          "value": "/sticks/echoed.up_percent",
+          "label": "up, echo",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "color": "#54b58a"
+        }
+      ],
+      "xAxisVal": "timestamp",
+      "isSynced": true,
+      "showLegend": true,
+      "legendDisplay": "left",
+      "showPlotValuesInLegend": false,
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "sidebarDimension": 180
+    },
+    "Plot!heading": {
+      "lichtblickPanelTitle": "Heading, in degrees",
+      "paths": [
+        {
+          "value": "/heading.yaw_deg",
+          "label": "app's estimate",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/policy.error_deg",
+          "label": "policy's error",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/rover/attitude.yaw_deg",
+          "label": "rover's own",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "xAxisVal": "timestamp",
+      "isSynced": true,
+      "showLegend": true,
+      "legendDisplay": "left",
+      "showPlotValuesInLegend": false,
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "sidebarDimension": 180
+    },
+    "Plot!turning": {
+      "lichtblickPanelTitle": "Turning, in rad/s",
+      "paths": [
+        {
+          "value": "/rover/imu.angular_velocity_rad_s.x",
+          "label": "x",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/rover/imu.angular_velocity_rad_s.y",
+          "label": "y",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/rover/imu.angular_velocity_rad_s.z",
+          "label": "z",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "xAxisVal": "timestamp",
+      "isSynced": true,
+      "showLegend": true,
+      "legendDisplay": "left",
+      "showPlotValuesInLegend": false,
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "sidebarDimension": 180
+    },
+    "Plot!motors": {
+      "lichtblickPanelTitle": "Motors, in rpm",
+      "paths": [
+        {
+          "value": "/rover/motor_0.rpm",
+          "label": "motor 0",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/rover/motor_1.rpm",
+          "label": "motor 1",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/rover/motor_2.rpm",
+          "label": "motor 2",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "xAxisVal": "timestamp",
+      "isSynced": true,
+      "showLegend": true,
+      "legendDisplay": "left",
+      "showPlotValuesInLegend": false,
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "sidebarDimension": 180
+    },
+    "Plot!pressure": {
+      "lichtblickPanelTitle": "Water pressure, in kPa, unverified",
+      "paths": [
+        {
+          "value": "/rover/pressure.absolute_pressure_kpa_candidate",
+          "label": "pressure",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "xAxisVal": "timestamp",
+      "isSynced": true,
+      "showLegend": true,
+      "legendDisplay": "left",
+      "showPlotValuesInLegend": false,
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "sidebarDimension": 180
+    },
+    "Plot!acceleration": {
+      "lichtblickPanelTitle": "Acceleration, in m/s²",
+      "paths": [
+        {
+          "value": "/rover/imu.acceleration_m_s2.x",
+          "label": "x",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/rover/imu.acceleration_m_s2.y",
+          "label": "y",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/rover/imu.acceleration_m_s2.z",
+          "label": "z",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "xAxisVal": "timestamp",
+      "isSynced": true,
+      "showLegend": true,
+      "legendDisplay": "left",
+      "showPlotValuesInLegend": false,
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "sidebarDimension": 180
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": {
+    "speed": 1
+  },
+  "layout": {
+    "direction": "row",
+    "splitPercentage": 58,
+    "first": {
+      "direction": "column",
+      "splitPercentage": 56,
+      "first": "Image!camera",
+      "second": {
+        "direction": "row",
+        "splitPercentage": 50,
+        "first": "StateTransitions!helm",
+        "second": "RosOut!log"
+      }
+    },
+    "second": "Tab!numbers"
+  }
+}

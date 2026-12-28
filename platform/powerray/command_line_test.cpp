@@ -47,6 +47,7 @@ TEST(CommandLineTest, HelpListsEveryModeAndItsArguments) {
     EXPECT_THAT(help, HasSubstr("collect (default)"));
     EXPECT_THAT(help, HasSubstr("--recording   needed"));
     EXPECT_THAT(help, HasSubstr("--speed       default 1"));
+    EXPECT_THAT(help, HasSubstr("--mcap        optional"));
     EXPECT_THAT(help, HasSubstr("--output      default ~/Movies/PowerRay"));
 }
 

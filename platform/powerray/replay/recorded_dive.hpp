@@ -41,6 +41,11 @@ public:
     /// When something with a "host_us" happens in the replay. The replay starts with the
     /// recording; whatever was recorded from before that happens right at the start.
     runtime::Time ReplayTime(const nlohmann::json& host_us) const;
+    /// When the recording ends in the replay.
+    runtime::Time end() const;
+
+    /// The calendar time at which the recording started.
+    runtime::UtcTime start_utc() const;
 
 private:
     std::filesystem::path folder_;

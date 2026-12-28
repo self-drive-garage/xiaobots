@@ -6,10 +6,18 @@ build --cxxopt=-std=c++23 --host_cxxopt=-std=c++23
 # program that moves a robot must not go on with a wrong value.
 build --cxxopt=-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST
 
-# Strict warnings for our own code. Libraries from elsewhere are not our problem. Leaving a
-# field out of {.name = value} is fine: it keeps its default.
+# The oldest macOS that the app runs on. Foxglove's library is built for this one.
+build --macos_minimum_os=15.5
+
+# Strict warnings for our own code, except for what Protobuf generates, and none for libraries
+# from elsewhere. Leaving a field out of {.name = value} is fine: it keeps its default.
 build --features=external_include_paths --host_features=external_include_paths
-build --per_file_copt=//robotics/.*,//platform/.*@-Wall,-Wextra,-Wpedantic,-Wshadow,-Wconversion,-Wnon-virtual-dtor,-Wno-missing-designated-field-initializers,-Werror
+build --per_file_copt=external/.*@-w --host_per_file_copt=external/.*@-w
+build --per_file_copt=//robotics/.*,//platform/.*,-.*_proto@-Wall,-Wextra,-Wpedantic,-Wshadow,-Wconversion,-Wnon-virtual-dtor,-Wno-missing-designated-field-initializers,-Werror
+
+# What we run is optimized. The app copies every picture, and is ten times slower otherwise.
+# Tests are not, because they build faster that way.
+run --compilation_mode=opt
 
 test --test_output=errors
 

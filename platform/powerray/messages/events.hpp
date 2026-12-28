@@ -14,9 +14,27 @@
 
 namespace xiaobots::powerray {
 
-#define XIAOBOTS_EVENT(Type, name, ...)             \
-    static constexpr std::string_view kName = name; \
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE_ONLY_SERIALIZE(Type, __VA_ARGS__)
+/// Reads one field of a recorded event. One that is missing or null keeps its default.
+template <class Field>
+void ReadField(const nlohmann::json& row, const char* name, Field& field) {
+    if (const auto found = row.find(name); found != row.end() && !found->is_null()) {
+        found->get_to(field);
+    }
+}
+template <class Field>
+void ReadField(const nlohmann::json& row, const char* name, std::optional<Field>& field) {
+    if (const auto found = row.find(name); found != row.end() && !found->is_null()) {
+        field = found->get<Field>();
+    }
+}
+
+#define XIAOBOTS_READ(field) ReadField(row, #field, what.field);
+#define XIAOBOTS_EVENT(Type, name, ...)                                       \
+    static constexpr std::string_view kName = name;                           \
+    NLOHMANN_DEFINE_TYPE_INTRUSIVE_ONLY_SERIALIZE(Type, __VA_ARGS__)          \
+    friend void from_json(const nlohmann::json& row, Type& what) {            \
+        NLOHMANN_JSON_EXPAND(NLOHMANN_JSON_PASTE(XIAOBOTS_READ, __VA_ARGS__)) \
+    }
 
 // The connection to the rover.
 struct TelemetryConnected {
@@ -132,7 +150,7 @@ struct StickWritten {
         int y = 0;
         int z = 0;
         int r = 0;
-        NLOHMANN_DEFINE_TYPE_INTRUSIVE_ONLY_SERIALIZE(WireAxes, x, y, z, r)
+        NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(WireAxes, x, y, z, r)
     };
 
     std::uint64_t generation = 0;
@@ -195,6 +213,7 @@ struct ControlLogOverflow {
 };
 
 #undef XIAOBOTS_EVENT
+#undef XIAOBOTS_READ
 
 struct Event {
     Time at{};
@@ -216,5 +235,7 @@ std::string_view Name(const Event& event);
 
 /// One line of control-events.jsonl.
 nlohmann::json ToJson(const Event& event);
+/// The event in such a line, or nullopt if this version of the app does not know its name.
+std::optional<Event> EventFromJson(const nlohmann::json& row);
 
 }  // namespace xiaobots::powerray

@@ -21,6 +21,7 @@
 #include "platform/powerray/messages/camera.hpp"
 #include "platform/powerray/messages/control.hpp"
 #include "platform/powerray/messages/events.hpp"
+#include "platform/powerray/messages/lichtblick.hpp"
 #include "platform/powerray/messages/recording.hpp"
 #include "platform/powerray/messages/rover.hpp"
 #include "platform/powerray/rover/testing_link.hpp"
@@ -64,6 +65,7 @@ public:
     runtime::Output<MotionProposal> proposal{ports_, "proposal"};
     runtime::Output<RecorderState> recorder{ports_, "recorder"};
     runtime::Output<JournalState> journal{ports_, "journal"};
+    runtime::Output<LichtblickState> lichtblick{ports_, "lichtblick"};
 
     runtime::Latest<HelmState> helm{ports_, "helm"};
     runtime::Queue<RecorderCommand> recording{ports_, "recording", kCapacity};
@@ -94,7 +96,8 @@ runtime::DagSpec Dag() {
                     "rover": "rest.rover",
                     "recorder": "rest.recorder",
                     "journal": "rest.journal",
-                    "proposal": "rest.proposal"
+                    "proposal": "rest.proposal",
+                    "lichtblick": "rest.lichtblick"
                 },
                 "feedback": {"helm": "helm.state"},
                 "config": {"title": "Test"}
@@ -616,6 +619,21 @@ TEST(CockpitTest, LongTextsStillFit) {
     app.recorder.notes.site = std::string(200, 'W');
     app.NextFrame();
     EXPECT_TRUE(app.person.Sees("partial · 0 candidates · 0 active"));
+}
+
+TEST(CockpitTest, SaysHowToWatchWithLichtblickAndWhoDoes) {
+    App app(/*locked=*/true);
+    EXPECT_FALSE(app.person.Sees("Lichtblick"));
+    app.rest().lichtblick.Publish({.address = "ws://localhost:8765", .viewers = 0, .error = {}});
+    app.person.MoveTo(app.person.Find("Lichtblick"));
+    app.Wait(1s);
+    EXPECT_TRUE(app.person.Sees("To watch live, ")) << app.person.Screen();
+    app.rest().lichtblick.Publish({.address = "ws://localhost:8765", .viewers = 2, .error = {}});
+    app.NextFrame();
+    EXPECT_TRUE(app.person.Sees("Lichtblick · 2"));
+    app.rest().lichtblick.Publish({.address = {}, .viewers = 0, .error = "Another program uses port 8765"});
+    app.NextFrame();
+    EXPECT_TRUE(app.person.Sees("Another program uses port 8765"));
 }
 
 // ---- Recording ---------------------------------------------------------------------------

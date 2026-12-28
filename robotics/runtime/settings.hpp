@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -15,21 +16,25 @@ class Settings {
 public:
     Settings(std::string node, nlohmann::json values);
 
+    /// The value, or nullopt if the DAG file leaves this setting out.
     template <class T>
-    T Get(const std::string& key, T fallback) {
+    std::optional<T> Find(const std::string& key) {
         known_.insert(key);
         const auto found = values_.find(key);
-        return found == values_.end() ? std::move(fallback) : Convert<T>(key, *found);
+        return found == values_.end() ? std::nullopt : std::optional<T>(Convert<T>(key, *found));
+    }
+
+    template <class T>
+    T Get(const std::string& key, T fallback) {
+        return Find<T>(key).value_or(std::move(fallback));
     }
 
     template <class T>
     T Require(const std::string& key) {
-        known_.insert(key);
-        const auto found = values_.find(key);
-        if (found == values_.end()) {
-            throw std::invalid_argument("node '" + node_ + "' needs the setting '" + key + "'");
+        if (std::optional<T> value = Find<T>(key)) {
+            return *std::move(value);
         }
-        return Convert<T>(key, *found);
+        throw std::invalid_argument("node '" + node_ + "' needs the setting '" + key + "'");
     }
 
     /// Throws if the DAG file has a setting that the component never asked for.

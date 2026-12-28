@@ -15,11 +15,24 @@ cc_library(
 )
 
 cc_library(
+    name = "recorded_stream",
+    srcs = ["recorded_stream.cpp"],
+    hdrs = ["recorded_stream.hpp"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":recorded_dive",
+        "//platform/powerray/messages:camera",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_library(
     name = "recorded_camera",
     srcs = ["recorded_camera.cpp"],
     hdrs = ["recorded_camera.hpp"],
     deps = [
         ":recorded_dive",
+        ":recorded_stream",
         "//platform/powerray/camera:ffmpeg",
         "//platform/powerray/camera:picture_reader",
         "//platform/powerray/messages:camera",
@@ -50,10 +63,26 @@ cc_library(
     deps = [
         ":recorded_dive",
         "//platform/powerray/messages:control",
+        "//platform/powerray/messages:events",
         "//robotics/runtime:component",
         "//robotics/runtime:ports",
         "//robotics/system:user_path",
         "@nlohmann_json//:json",
+    ],
+)
+
+cc_test(
+    name = "recorded_dive_test",
+    size = "small",
+    srcs = ["recorded_dive_test.cpp"],
+    deps = [
+        ":recorded_dive",
+        "//platform/powerray/messages:camera",
+        "//platform/powerray/recording:session",
+        "//robotics/runtime:clock",
+        "//robotics/system/testing:files",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
     ],
 )
 
