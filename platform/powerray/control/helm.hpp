@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 
+#include "platform/powerray/control/gear_shift.hpp"
 #include "platform/powerray/control/lights.hpp"
 #include "platform/powerray/control/motor_lock.hpp"
 #include "platform/powerray/control/pilot.hpp"
@@ -23,6 +24,9 @@ namespace xiaobots::powerray {
 /// piloting, the last thing the rover hears is "sticks centered".
 ///
 /// It needs a lane of its own, so that nothing slow, such as a full disk, can delay a stop.
+///
+/// Settings: "gear" ("low", "medium" or "high") and "strength" (in percent), both for the
+/// start of the app.
 class Helm final : public runtime::Component {
 public:
     explicit Helm(runtime::Setup& setup);
@@ -54,31 +58,38 @@ private:
         Time last_heartbeat{};
     };
 
-    /// The sticks we have sent, to compare them with what the rover echoes.
-    struct SentSticks {
-        std::uint64_t generation = 0;
-        StickReport last;
-        std::optional<StickReport> last_directional;
-        std::optional<Time> centered_since;
+    /// Something that the operator should know. It is out of date as soon as the motors
+    /// change afterwards.
+    struct Problem {
+        std::string text;
+        std::optional<bool> unlocked;  // what the rover reported then
     };
 
     void Refresh(Time now);
     Pilot::Gate GateAt(Time now) const;
-    MotorLock::OwnSticks OwnSticksAt(Time now) const;
+    bool Available(Time now) const { return Online(*rover_, now) && ConnectionIsCurrent(); }
+    std::optional<bool> Unlocked() const;
+    /// The rover itself says at this moment whether its motors are on.
+    bool Reports(Time now) const { return Online(*rover_, now) && Unlocked().has_value(); }
 
-    void Handle(const EnablePilot& command, Time now);
-    void Handle(const ReleasePilot& command, Time now);
+    void Handle(const StartDive& command, Time now);
+    void Handle(const EndDive& command, Time now);
+    void Handle(const StopMoving& command, Time now);
+    void Handle(const HandOver& command, Time now);
     void Handle(const PilotInput& command, Time now);
     void Handle(const SetStickStrength& command, Time now);
+    void Handle(const SetSpeedGear& command, Time now);
     void Handle(const SetAssist& command, Time now);
     void Handle(const SetAssistLimit& command, Time now);
-    void Handle(const RequestMotors& command, Time now);
     void Handle(const RequestLight& command, Time now);
+    void Refuse(bool locked, std::uint64_t expected_generation, std::string reason, Time now);
+    void Tell(std::string text) { problem_ = {.text = std::move(text), .unlocked = Unlocked()}; }
 
     Steering Steer(const Pilot::Session& session, Time now) const;
     void SendSticks(Time now);
     void SendCentered(Time now);
     void Send(const Steering& steering, Time now);
+    void SendGear(Time now);
     void SendMotorRequest(Time now);
     void SendLightRequest(Time now);
     void DropConnection(const std::string& error, Time now);
@@ -87,6 +98,7 @@ private:
     bool PolicyReady(Time now) const;
     std::string AssistStatus(Time now) const;
     void LogChanges(Time now);
+    void LogChanges(const Pilot::Session& session, Time now);
     void PublishState(Time now);
     template <class What>
     void Log(Time at, What what) {
@@ -105,21 +117,23 @@ private:
     std::optional<Connection> connection_;
     std::uint64_t newest_connection_ = 0;
 
-    MotorLock motors_;
     Pilot pilot_;
+    MotorLock motors_;
+    GearShift gear_;
     Lights lights_;
-    std::optional<SentSticks> sent_;
-    std::optional<HelmRefusal> pilot_refusal_;
-    std::optional<HelmRefusal> motor_refusal_;
+    std::optional<StickReport> sent_;  // on the current connection
+    std::optional<Problem> problem_;
+    bool reports_ = false;  // as of the last look at the rover
 
     // What the log says already, so that every change is logged exactly once.
     struct Logged {
         std::uint64_t session = 0;
-        std::uint64_t session_generation = 0;
-        std::uint64_t engagement = 0;
-        std::uint64_t motor_generation = 0;
-        std::string motor_label;
+        std::uint64_t generation = 0;
+        std::string paused;
+        bool assist = false;
+        Axes axes;
     } logged_;
+    std::uint64_t logged_engagement_ = 0;
     Time next_step_{};
 };
 

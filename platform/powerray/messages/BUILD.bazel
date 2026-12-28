@@ -14,7 +14,6 @@ cc_library(
     srcs = ["rover.cpp"],
     hdrs = ["rover.hpp"],
     deps = [
-        ":little_endian",
         "//robotics/runtime:clock",
         "@nlohmann_json//:json",
     ],

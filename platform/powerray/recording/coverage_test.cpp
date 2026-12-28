@@ -37,6 +37,7 @@ protected:
 };
 
 TEST_F(CoverageTest, AWindowHasTheCommandAtTheDecisionAndEveryChangeAfterIt) {
+    coverage.AddSpeedGear(SpeedGear::kMedium);
     for (int i = 0; i <= 80; ++i) {
         const Motion motion = i <= 18   ? Motion{}
                               : i <= 29 ? Motion{.forward = 500}
@@ -57,6 +58,7 @@ TEST_F(CoverageTest, AWindowHasTheCommandAtTheDecisionAndEveryChangeAfterIt) {
     EXPECT_EQ((*window)["decision_host_us"], 2'000'000);
     EXPECT_EQ((*window)["end_host_us"], 8'000'000);
     EXPECT_EQ((*window)["active"], true);
+    EXPECT_EQ((*window)["speed_gear"], "medium");
     EXPECT_EQ(coverage.NextWindow("forward.ts", false), std::nullopt);
 
     const CoverageView view = coverage.View(8s);
@@ -71,9 +73,11 @@ TEST_F(CoverageTest, AWindowHasTheCommandAtTheDecisionAndEveryChangeAfterIt) {
 }
 
 TEST_F(CoverageTest, AnyInterruptionStartsANewWindow) {
-    for (const std::string interruption : {"nothing", "locked", "new session", "released", "video warning", "imu clock",
-                                           "missing picture time", "new file", "issue", "lost events"}) {
+    for (const std::string interruption :
+         {"nothing", "locked", "new session", "released", "paused", "another gear", "video warning", "imu clock",
+          "missing picture time", "new file", "issue", "lost events"}) {
         coverage = {};
+        coverage.AddSpeedGear(SpeedGear::kLow);
         for (int i = 0; i <= 81; ++i) {
             const Time at = i * 100ms;
             AddAll(at, {}, interruption == "new session" && i > 45 ? 2 : 1, !(interruption == "locked" && i == 45));
@@ -82,6 +86,10 @@ TEST_F(CoverageTest, AnyInterruptionStartsANewWindow) {
             }
             if (interruption == "released") {
                 coverage.AddEvent({at, PilotReleased{}});
+            } else if (interruption == "paused") {
+                coverage.AddEvent({at, PilotPaused{}});
+            } else if (interruption == "another gear") {
+                coverage.AddSpeedGear(SpeedGear::kHigh);
             } else if (interruption == "video warning") {
                 coverage.AddEvent({at, VideoWarning{}});
             } else if (interruption == "imu clock") {
@@ -107,7 +115,7 @@ TEST_F(CoverageTest, OnlyCommandsThatWereSentWhileSteeringCount) {
     }
     EXPECT_EQ(coverage.Summary()["motion_enabled_writes"], 0);
     EXPECT_EQ(coverage.NextWindow("forward.ts", false), std::nullopt);
-    EXPECT_EQ(coverage.View(9s).waiting, "Waiting for pilot writes");
+    EXPECT_EQ(coverage.View(9s).waiting, "No training windows now: the laptop does not steer.");
 
     for (int i = 91; i <= 171; ++i) {
         AddAll(i * 100ms);

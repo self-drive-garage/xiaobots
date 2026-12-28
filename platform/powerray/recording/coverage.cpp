@@ -60,6 +60,12 @@ void Coverage::AddImu(Time at, std::uint64_t connection, std::uint64_t source_us
     imu_.Add(at, jumped);
 }
 
+void Coverage::AddSpeedGear(SpeedGear gear) {
+    if (std::exchange(speed_gear_, gear) != gear) {
+        sticks_.End();
+    }
+}
+
 void Coverage::AddEvent(const Event& event) {
     if (const auto* written = std::get_if<StickWritten>(&event.what)) {
         AddWrite(*written, event.at);
@@ -76,8 +82,8 @@ void Coverage::AddEvent(const Event& event) {
     } else if (const auto* overflow = std::get_if<ControlLogOverflow>(&event.what)) {
         lost_events_ += overflow->dropped;
         sticks_.End();
-    } else if (IsOneOf<PilotEnabled, PilotReleased, MotorRequested, TelemetryStale, TelemetryConnectionError,
-                       ControlTransportError>(event)) {
+    } else if (IsOneOf<PilotEnabled, PilotPaused, PilotReleased, MotorRequested, TelemetryStale,
+                       TelemetryConnectionError, ControlTransportError>(event)) {
         sticks_.End();
     }
 }
@@ -149,6 +155,7 @@ std::optional<json> Coverage::NextWindow(const std::string& video_file, bool sim
                 {"connection", last_board_time_->connection},
                 {"pilot_session", pilot_->id},
                 {"generation", pilot_->generation},
+                {"speed_gear", speed_gear_.transform([](SpeedGear gear) { return Name(gear); })},
                 {"simulated", simulated},
                 {"alignment", "unverified"},
                 {"active", active},
@@ -165,16 +172,17 @@ CoverageView Coverage::View(Time now) const {
         .left = left_,
         .right = right_,
         .alerts = Gaps() + pictures_without_time_ + video_warnings_ + lost_events_,
-        .alert_detail = std::format("{} timing breaks · {} missing PTS · {} FFmpeg warnings · {} events dropped",
+        .alert_detail = std::format("{} gaps in time, {} pictures without a time, {} warnings about the video, {} lost "
+                                    "events",
                                     Gaps(), pictures_without_time_, video_warnings_, lost_events_)};
     if (lost_events_ > 0) {
-        view.waiting = "Control log overflow";
+        view.waiting = "Some events were lost, so this recording gets no more training windows.";
     } else if (!video_.IsFresh(now)) {
-        view.waiting = "Waiting for video";
+        view.waiting = "No training windows now: there is no video.";
     } else if (!imu_.IsFresh(now)) {
-        view.waiting = "Waiting for fresh IMU";
+        view.waiting = "No training windows now: the motion sensors are silent.";
     } else if (!sticks_.IsFresh(now)) {
-        view.waiting = "Waiting for pilot writes";
+        view.waiting = "No training windows now: the laptop does not steer.";
     }
     if (const auto overlap = Overlap()) {
         view.continuous = overlap->second - overlap->first;

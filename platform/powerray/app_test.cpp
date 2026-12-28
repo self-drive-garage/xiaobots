@@ -64,6 +64,7 @@ public:
         run_.RunUntil(clock_.Now() + 25ms);
         EXPECT_THAT(UnreadableTexts(*window_), IsEmpty());
     }
+    testing::PretendWindow& window() const { return *window_; }
     /// Time passes until something that starts with `text` is on the screen.
     void WaitFor(const std::string& text, runtime::Time longest = 5s) {
         const runtime::Time end = clock_.Now() + longest;
@@ -128,43 +129,42 @@ private:
 
 using AppTest = testing::FfmpegTest;
 
-TEST_F(AppTest, UnlockingRecordsADiveUntilTheMotorsAreLocked) {
+TEST_F(AppTest, ADiveIsRecordedWhileTheMotorsAreOn) {
     const std::filesystem::path output = system::testing::NewFolder();
     {
         App app("simulation", {{"output", output.string()}});
+        app.window().size = {1220.0F, 1300.0F};
+        app.WaitFor("Motors off");
         app.WaitFor("Live");
-        app.WaitFor("Locked");
-        app.person.Click("Dive setup…");
-        app.person.Click("Pool • lane 1 or reef • bend A");
+        EXPECT_TRUE(app.person.Sees("Simulation"));
+        app.person.Click("Dive notes…");
+        app.person.Click("Pool, lane 1");
         app.person.Type("Pool lane");
-        app.person.Click("Defaults to the recording folder name");
+        app.person.Click("The same word for dives that belong together");
         app.person.Type("morning");
-        app.person.Click("Save setup");
-        app.person.Click("Enable laptop controls");
-        app.person.Click("Unlock motors…");
-        app.WaitFor("■  Stop recording");
-        app.person.Click("Confirm and unlock");
-        app.WaitFor("Hold a button or key to move.");
+        app.person.Click("Save");
+        app.person.Click("Start dive");
+        app.person.Click("Yes, start the motors");
+        app.WaitFor("Driving");
+        app.WaitFor("00:0");
 
-        app.person.Click("1  Sync");
-        app.person.Hold(ImGuiKey_W);
-        app.person.Hold(ImGuiKey_A);
+        app.person.Click("Details");
+        app.person.Click("1 Sync");
+        const std::vector keys = {ImGuiKey_W, ImGuiKey_A, ImGuiKey_F};
+        std::ranges::for_each(keys, [&](ImGuiKey key) { app.person.Hold(key); });
         app.person.Press(ImGuiKey_2);
-        app.WaitFor("1 windows · 1 active", 15s);
-        EXPECT_TRUE(app.person.Sees("Mac sent · Forward 25% + Turn left 25%"));
-        EXPECT_TRUE(app.person.Sees("Rover echoed · x=0 y=-250 z=250 r=0"));
-        EXPECT_TRUE(app.person.Sees("Stick history · Latest axes agree"));
-        app.person.Release(ImGuiKey_W);
-        app.person.Release(ImGuiKey_A);
-        app.WaitFor("Mac sent · Neutral");
-        app.WaitFor("Rover echoed · Neutral");
-        app.person.Click("Stick history · Latest axes agree");
-        app.WaitFor("Last directional input sent · Forward 25% + Turn left 25%");
+        app.WaitFor("1, 1 with movement", 15s);
+        app.WaitFor("3.0 m");
+        EXPECT_TRUE(app.person.Sees("Forward 75% + Left 75% + Dive 75%"));
+        EXPECT_TRUE(app.person.Sees("30° down"));
+        std::ranges::for_each(keys, [&](ImGuiKey key) { app.person.Release(key); });
+        app.WaitFor("Centered");
 
-        app.person.Click("Lock motors");
-        app.WaitFor("complete · ");
-        app.person.Find("Open capture");
-        app.person.Click("Check capture");
+        app.person.Click("End dive");
+        app.WaitFor("Last recording, 00:1");
+        EXPECT_TRUE(app.person.Sees("Motors off"));
+        EXPECT_TRUE(app.person.Sees("Complete"));
+        app.person.Click("Check files");
         app.WaitForProgram("Storage verified");
     }
 
@@ -177,69 +177,70 @@ TEST_F(AppTest, UnlockingRecordsADiveUntilTheMotorsAreLocked) {
     EXPECT_EQ(manifest["collection"]["mark_count"], 2);
     const json window = ReadRows(dive / "candidate-windows.jsonl").at(0);
     EXPECT_EQ(window["simulated"], true);
-    EXPECT_EQ(window["future_changes_us"][0][1], json({250, -250, 0}));
+    EXPECT_EQ(window["future_changes_us"][0][1], json({750, -750, -750}));
 
-    const json neutral = {{"x", 0}, {"y", 0}, {"z", 0}, {"r", 0}};
-    const json turn = {{"x", 0}, {"y", -250}, {"z", 250}, {"r", 0}};
+    const json centered = {{"x", 0}, {"y", 0}, {"z", 0}, {"r", 0}};
+    const json moving = {{"x", -750}, {"y", -750}, {"z", 750}, {"r", 0}};
     Story story(dive);
-    story.Then("recording_started", "reason", "unlock_pressed");
     story.Then("motor_requested", "locked", false);
     story.Then("motor_written", "locked", false);
-    story.Then("board_motor_status", "locked", false);
-    story.Then("stick_written", "wire_axes", turn);
-    story.Then("stick_written", "wire_axes", neutral);
+    story.Then("recording_started", "reason", "board_unlock");
+    story.Then("stick_written", "wire_axes", moving);
+    story.Then("stick_written", "wire_axes", centered);
     story.Then("motor_requested", "locked", true);
-    story.Then("recording_stopped", "reason", "lock_pressed");
+    story.Then("board_motor_status", "locked", true);
+    story.Then("recording_stopped", "reason", "board_lock");
 
     std::vector<json> echoes;
-    std::vector<json> texts;
     for (const json& row : ReadRows(dive / "telemetry-samples.jsonl")) {
         if (row["type"] == "MANUAL_CONTROL" && (echoes.empty() || echoes.back() != row["wire_axes"])) {
             echoes.push_back(row["wire_axes"]);
-        } else if (row["type"] == "STATUSTEXT") {
-            texts.push_back(row["text"]);
         }
     }
-    EXPECT_THAT(echoes, ElementsAre(neutral, turn, neutral));
-    EXPECT_THAT(texts, Contains("ARM BOOT"));
+    EXPECT_THAT(echoes, ElementsAre(centered, json({{"x", 750}, {"y", 0}, {"z", -750}, {"r", -750}}), centered));
 
     // The same dive again. There is nothing to press now.
     App replay("replay", {{"recording", dive.string()}});
-    replay.WaitFor("Recorded  /  00:05", 6s);
-    EXPECT_TRUE(replay.person.Sees("Live"));
-    EXPECT_TRUE(replay.person.Sees("Unlocked"));
-    EXPECT_TRUE(replay.person.Sees("Mac sent · Forward 25% + Turn left 25%"));
-    EXPECT_TRUE(replay.person.Sees("Policy proposes · "));
-    for (const char* control : {"Pilot controls", "Lock motors", "Unlock motors…", "●  Record locally", "Dive setup…",
-                                "Check network", "Free"}) {
+    replay.window().size = {1220.0F, 1300.0F};
+    replay.person.Click("Details");
+    replay.WaitFor("Replay 00:06", 7s);
+    EXPECT_TRUE(replay.person.Sees("Driving"));
+    EXPECT_TRUE(replay.person.Sees("Forward 75% + Left 75% + Dive 75%"));
+    EXPECT_TRUE(replay.person.Sees("The policy proposes"));
+    for (const char* control : {"Start dive", "End dive", "Take over", "Record", "Dive notes…", "1 Sync",
+                                "Check network", "Another folder…"}) {
         EXPECT_FALSE(replay.person.Sees(control)) << control;
     }
 }
 
-TEST_F(AppTest, ARecordingStartedByHandGoesOnUntilItIsStopped) {
+TEST_F(AppTest, ARecordingCanBeStartedAndStoppedByHand) {
     const std::filesystem::path output = system::testing::NewFolder();
     {
         App app("simulation", {{"output", output.string()}});
+        app.WaitFor("Motors off");
         app.WaitFor("Live");
-        app.person.Click("●  Record locally");
-        app.WaitFor("■  Stop recording");
-        app.person.Click("Enable laptop controls");
-        app.person.Click("Unlock motors…");
-        app.person.Click("Confirm and unlock");
-        app.WaitFor("Hold a button or key to move.");
+        app.person.Click("Record");
+        app.WaitFor("00:00");
+        app.person.Click("Start dive");
+        app.person.Click("Yes, start the motors");
+        app.WaitFor("Driving");
         app.person.Hold(ImGuiKey_R);
-        app.WaitFor("Rover echoed · x=250 y=0 z=0 r=0");
-        app.WaitFor("00:02");  // Without any video, the dive would be marked as partial.
+        app.WaitFor("00:03");  // Without any video, the dive would be marked as partial.
+        app.person.Click("00:03");
+        app.WaitFor("Record");
         app.person.Release(ImGuiKey_R);
-        app.person.Click("Stop & release");
-        app.WaitFor("Rover echoed · Neutral");
-        app.person.Click("■  Stop recording");
-        app.WaitFor("complete · ");
+        for (int i = 0; i < 40; ++i) {
+            app.NextFrame();
+        }
+        EXPECT_TRUE(app.person.Sees("Driving"));
+        EXPECT_TRUE(app.person.Sees("Record")) << "it does not start again by itself";
+        app.person.Click("End dive");
+        app.WaitFor("Last recording, 00:03");
+        EXPECT_TRUE(app.person.Sees("Complete"));
     }
     Story story(OnlyDiveIn(output));
     story.Then("recording_started", "reason", "manual");
     story.Then("motor_written", "locked", false);
-    story.Then("pilot_released", "generation", 1);
     story.Then("recording_stopped", "reason", "manual");
     EXPECT_EQ(story.Count("recording_started"), 1);
     EXPECT_EQ(story.Count("recording_stopped"), 1);

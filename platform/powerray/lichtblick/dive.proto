@@ -24,25 +24,42 @@ message Imu {
   float temperature_c = 6;
 }
 
+// How the rover lies in the water, as its own board works it out.
 message Attitude {
-  float roll_deg = 1;
-  float pitch_deg = 2;
-  float yaw_deg = 3;
+  float roll_deg = 1;   // positive with the right side down
+  float pitch_deg = 2;  // positive with the nose up
+  float yaw_deg = 3;    // positive to the right; not checked against a compass
 }
 
-// Where the rover believes it is: x to the north, y to the east and z down. Unverified.
-message Position {
-  Vector ned_position_m = 1;
-  Vector ned_velocity_m_s = 2;
+message Depth {
+  float depth_m = 1;      // a few centimeters off at the surface
+  float feels_water = 2;  // 1 or 0; it can stay 0 for a minute after the rover went in
 }
 
-// Probably the pressure of the water. Unverified.
+// About 101 kPa in the air, and 10 more for every meter of water.
 message Pressure {
-  float absolute_pressure_kpa_candidate = 1;
+  float absolute_pressure_kpa = 1;
+}
+
+message Battery {
+  float volts = 1;
+  float amps = 2;  // of the whole rover
+  float percent = 3;
 }
 
 message Motor {
-  uint32 rpm = 1;
+  uint32 rpm = 1;            // without its direction
+  float amps_candidate = 2;  // probably amperes
+}
+
+// What the board says about itself several times a second.
+message Status {
+  string motors = 1;  // "unlocked" or "locked"
+  uint32 light_percent = 2;
+}
+message Mode {
+  string speed_gear = 1;  // "low", "medium" or "high": the same stick is faster in a higher gear
+  bool depth_hold = 2;
 }
 
 // Stick positions, in percent of the full travel. Positive is forward, turning right, rising.
@@ -52,7 +69,7 @@ message Sticks {
   double up_percent = 3;
 }
 
-// The app's own short-term estimate from the gyro. It drifts slowly.
+// The rover's heading while it can be used for steering.
 message Heading {
   float yaw_deg = 1;  // positive is to the right
   float rate_deg_s = 2;
@@ -68,10 +85,12 @@ message Policy {
   float error_deg = 6;
 }
 
+// What the laptop does. What the rover does is in Status and Mode.
 message Helm {
-  string motors = 1;  // such as "Unlocked"
-  bool pilot_enabled = 2;
-  bool policy_enabled = 3;
+  bool steering = 1;   // the laptop has the sticks
+  string paused = 2;   // why the keys do not count at the moment, or empty
+  bool policy_on = 3;  // the operator has switched the policy on
   int32 stick_strength_percent = 4;
-  bool light_on = 5;
+  string speed_gear = 5;  // the one that the operator wants
+  bool light_on = 6;
 }

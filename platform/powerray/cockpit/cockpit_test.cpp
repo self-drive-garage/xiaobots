@@ -4,12 +4,13 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <format>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -24,6 +25,7 @@
 #include "platform/powerray/messages/lichtblick.hpp"
 #include "platform/powerray/messages/recording.hpp"
 #include "platform/powerray/messages/rover.hpp"
+#include "platform/powerray/rover/mavlink.hpp"
 #include "platform/powerray/rover/testing_link.hpp"
 #include "robotics/runtime/clock.hpp"
 #include "robotics/runtime/component.hpp"
@@ -39,11 +41,16 @@ namespace xiaobots::powerray {
 namespace {
 
 using namespace std::chrono_literals;
+using mavlink::Id;
 using runtime::testing::TakeAll;
+using ::testing::Contains;
 using ::testing::ElementsAre;
 using ::testing::IsEmpty;
+using ::testing::Not;
+using ::testing::SizeIs;
 
-constexpr Axes kNeutral;
+constexpr Axes kCentered;
+constexpr Axes kForward = {.forward = 1};
 
 /// The rest of the app, as one component. The test publishes and reads through its ports.
 class RestOfTheApp final : public runtime::Component {
@@ -118,24 +125,24 @@ runtime::DagSpec Dag() {
 
 class App {
 public:
-    /// `locked` is what the rover has reported about its motors, if anything.
-    explicit App(std::optional<bool> locked) {
+    /// The rover is under water and does what it is told, unless a test changes that.
+    explicit App(bool unlocked = false) : motors_unlocked(unlocked) {
         rover.connected = true;
         rover.connection = rover.generation = 1;
-        rover.board.heartbeat = Now();
-        Report(locked);
+        rover.board.speed_gear = {SpeedGear::kLow, Now()};
+        rover.board.in_water = {true, Now()};
         rest_->rover_info.Publish(SourceInfo{.simulated = false, .address = {}, .transport = {}, .interface = "en0"});
         rest_->writer.Publish({.connection = 1, .link = link});
         recorder.folder = "/dives";
-        NextFrame();
-        NextFrame();
+        recorder.free_bytes = 200'000'000'000;
+        Wait(500ms);
     }
 
     Time Now() const { return clock_.Now(); }
 
     /// The window is drawn once more. The rest of the app keeps talking meanwhile.
     void NextFrame() {
-        rover.board.any_message = Now();
+        AnswerAsTheRover();
         rest_->rover.Publish(rover);
         rest_->recorder.Publish(recorder);
         rest_->proposal.Publish({.at = Now(),
@@ -144,22 +151,14 @@ public:
                                  .motion = {},
                                  .error_deg = 0.0F,
                                  .source = "heading_hold",
-                                 .status = policy_ready ? "Holding" : "Keep still 2 s"});
+                                 .status = policy_ready ? "On course" : "No heading from the rover"});
         run_.RunUntil(Now() + 25ms);
         EXPECT_THAT(UnreadableTexts(window()), IsEmpty());
     }
     void Wait(Time duration) {
-        for (const Time end = Now() + duration; Now() < end;) {
+        for (const Time end = Now() + duration; Now() < end && !stopped();) {
             NextFrame();
         }
-    }
-    /// The app closes. After this, the window is gone.
-    void Finish() { run_.Finish(); }
-
-    // ---- The rover
-    void Report(std::optional<bool> locked) {
-        rover.board.locked =
-            locked.transform([&](bool value) { return xiaobots::powerray::Report<bool>{value, Now()}; });
     }
 
     // ---- What happened
@@ -170,6 +169,12 @@ public:
     }
     bool stopped() const { return stop_.stop_requested(); }
     RestOfTheApp& rest() const { return *rest_; }
+    /// The messages of this type that went to the rover. Forgets all others since the last call.
+    std::vector<Bytes> TakeSent(Id id) {
+        std::vector<Bytes> found = std::exchange(sent_, {});
+        std::erase_if(found, [id](const Bytes& frame) { return testing::IdOf(frame) != id; });
+        return found;
+    }
     template <class What>
     std::vector<What> TakeRecorderCommands() {
         std::vector<What> found;
@@ -182,11 +187,13 @@ public:
     }
 
     // ---- The operator
-    void Enable() {
-        person.Click("Enable laptop controls");
-        NextFrame();
-        EXPECT_TRUE(Helm().enabled);
-        EXPECT_EQ(Helm().axes, kNeutral);
+    /// Up to the moment when the keys move the rover.
+    void StartDive() {
+        person.Click("Start dive");
+        person.Click("Yes, start the motors");
+        Wait(100ms);
+        EXPECT_TRUE(Helm().can_move) << person.Screen();
+        EXPECT_TRUE(person.Sees("Driving"));
     }
     void Hold(ImGuiKey key) {
         person.Hold(key);
@@ -196,18 +203,54 @@ public:
         person.Release(key);
         NextFrame();
     }
-    /// The limit of the policy has the same buttons as the stick strength, and is beside it.
-    void ClickPolicyLimit(int percent) {
-        const bool is_also_a_strength = std::ranges::contains(kStickStrengths, percent);
-        person.Click(std::format("{}%", percent), is_also_a_strength ? 1 : 0);
+    void Focus(bool focused) {
+        window().input.focused = focused;
+        NextFrame();
+    }
+    void CloseWindow() {
+        window().input.close_requested = true;
+        NextFrame();
+    }
+    /// The connection breaks off, and with it goes everything that the rover has reported.
+    void LoseTheRover() {
+        talks = false;
+        rover.board = {};
+        ++rover.generation;
+        Wait(50ms);
     }
 
     RoverState rover;
+    bool motors_unlocked;
+    bool obeys = true;
+    bool talks = true;
     RecorderState recorder;
     bool policy_ready = true;
     std::shared_ptr<testing::FakeLink> link = std::make_shared<testing::FakeLink>();
 
 private:
+    void AnswerAsTheRover() {
+        for (Bytes& frame : link->Take()) {
+            const std::uint8_t sequence = frame.at(2);
+            if (obeys && frame == mavlink::EncodeMotorLock(sequence, false)) {
+                motors_unlocked = true;
+            } else if (obeys && frame == mavlink::EncodeMotorLock(sequence, true)) {
+                motors_unlocked = false;
+            }
+            for (const SpeedGear gear : kSpeedGears) {
+                if (obeys && frame == mavlink::EncodeSpeedGear(sequence, gear)) {
+                    rover.board.speed_gear->value = gear;
+                }
+            }
+            sent_.push_back(std::move(frame));
+        }
+        if (!talks) {
+            return;
+        }
+        rover.board.heartbeat = rover.board.any_message = Now();
+        rover.board.motors_unlocked = {motors_unlocked, Now()};
+        rover.board.speed_gear->at = Now();
+    }
+
     runtime::Registry Components() {
         runtime::Registry registry;
         registry.Add<powerray::Helm>("Helm");
@@ -226,6 +269,7 @@ private:
         return registry;
     }
 
+    std::vector<Bytes> sent_;
     RestOfTheApp* rest_ = nullptr;
     testing::PretendWindow* window_ = nullptr;
     runtime::ManualClock clock_{10s};  // Leaves room for reports from earlier.
@@ -237,21 +281,147 @@ public:
     testing::Person person{window(), [this] { NextFrame(); }};
 };
 
-// ---- Steering ---------------------------------------------------------------------------
+// ---- Starting and ending a dive ------------------------------------------------------------
 
-TEST(CockpitTest, HeldKeysSteerAndSpaceLetsGo) {
-    App app(/*locked=*/false);
+TEST(CockpitTest, OneClickAndOneAnswerStartADive) {
+    App app;
+    EXPECT_EQ(app.window().title(), "PowerRay Test");
+    EXPECT_TRUE(app.person.Sees("Motors off"));
+    app.person.Click("Start dive");
+    app.NextFrame();
+    EXPECT_TRUE(app.person.Sees("Start the motors?"));
+    EXPECT_THAT(app.TakeSent(Id::PvCommand), IsEmpty()) << "nobody has said yes yet";
+    std::vector<std::string_view> events;
+    std::ranges::transform(TakeAll(app.rest().events), std::back_inserter(events),
+                           [](const Event& event) { return Name(event); });
+    EXPECT_THAT(events, ElementsAre("unlock_intent"));
+
+    app.obeys = false;
+    app.person.Click("Yes, start the motors");
+    EXPECT_TRUE(app.person.Sees("Starting"));
+    EXPECT_FALSE(app.Helm().can_move);
+    app.motors_unlocked = true;
+    app.Wait(100ms);
+    EXPECT_TRUE(app.person.Sees("Driving"));
+    EXPECT_TRUE(app.Helm().can_move);
+}
+
+TEST(CockpitTest, NoKeyCanStartTheMotors) {
+    App app;
+    for (const ImGuiKey key : {ImGuiKey_Enter, ImGuiKey_KeypadEnter, ImGuiKey_Space, ImGuiKey_Escape}) {
+        app.person.Click("Start dive");
+        app.NextFrame();
+        EXPECT_TRUE(app.person.Sees("Start the motors?"));
+        app.person.Press(key);
+        EXPECT_FALSE(app.person.Sees("Start the motors?")) << ImGui::GetKeyName(key);
+        EXPECT_FALSE(app.Helm().steering) << ImGui::GetKeyName(key);
+        app.Wait(500ms);  // Otherwise the next click would be part of a double click.
+    }
+    app.person.Click("Start dive");
+    app.person.Click("Not yet");
+    app.NextFrame();
+    EXPECT_FALSE(app.person.Sees("Start the motors?"));
+    EXPECT_THAT(app.TakeSent(Id::PvCommand), IsEmpty());
+}
+
+TEST(CockpitTest, TheStartQuestionBelongsToOneConnection) {
+    App app;
+    app.person.Click("Start dive");
+    app.NextFrame();
+    EXPECT_TRUE(app.person.Sees("Start the motors?"));
+    ++app.rover.generation;
+    app.Wait(50ms);
+    EXPECT_FALSE(app.person.Sees("Start the motors?"));
+
+    app.rover.connected = false;
+    app.Wait(50ms);
+    EXPECT_TRUE(app.person.Sees("Not connected"));
+    app.person.Click("Start dive");
+    app.NextFrame();
+    EXPECT_FALSE(app.person.Sees("Start the motors?"));
+}
+
+TEST(CockpitTest, SaysWhyTheMotorsDidNotStart) {
+    App app;
+    app.obeys = false;
+    app.person.Click("Start dive");
+    app.person.Click("Yes, start the motors");
+    app.rover.board.refusal = {"NOT INTO WATER", app.Now()};
+    app.Wait(50ms);
+    EXPECT_TRUE(app.person.Sees("The rover says that it is not in the water.")) << app.person.Screen();
+    EXPECT_TRUE(app.person.Sees("Motors off"));
+    EXPECT_TRUE(app.person.Sees("Start dive"));
+}
+
+TEST(CockpitTest, EndingADiveTakesOneClickAndADoubleClickDoesNotStartAnother) {
+    App app;
+    app.StartDive();
     app.Hold(ImGuiKey_W);
-    app.person.Click("Enable laptop controls");
-    EXPECT_FALSE(app.Helm().enabled) << "a key was already held";
-    app.Release(ImGuiKey_W);
-    app.Enable();
+    app.person.Click("End dive");
+    EXPECT_FALSE(app.Helm().steering);
+    app.person.HoldMouse();
+    app.NextFrame();
+    app.person.ReleaseMouse();
+    app.Wait(100ms);
+    EXPECT_TRUE(app.person.Sees("Motors off"));
+    EXPECT_FALSE(app.motors_unlocked);
+    EXPECT_FALSE(app.person.Sees("Start the motors?"));
+}
 
+TEST(CockpitTest, TakesOverWhenTheMotorsAreOnAlready) {
+    App app(/*unlocked=*/true);
+    EXPECT_TRUE(app.person.Sees("Motors on"));
+    EXPECT_TRUE(app.person.Sees("The motors are on, but the laptop does not steer."));
+    app.person.Click("Take over");
+    app.Wait(50ms);
+    EXPECT_TRUE(app.person.Sees("Driving"));
+    EXPECT_THAT(app.TakeSent(Id::PvCommand), IsEmpty()) << "the motors are on, so there is nothing to ask";
+}
+
+TEST(CockpitTest, SwitchesMotorsOffThatWereOnAlready) {
+    App app(/*unlocked=*/true);
+    app.person.Click("End dive");
+    app.Wait(50ms);
+    EXPECT_FALSE(app.motors_unlocked);
+    EXPECT_TRUE(app.person.Sees("Motors off"));
+}
+
+TEST(CockpitTest, ASilentRoverCanStillBeSentALock) {
+    App app;
+    app.StartDive();
+    app.TakeSent(Id::PvCommand);
+    app.LoseTheRover();
+    EXPECT_TRUE(app.person.Sees("Not connected"));
+    EXPECT_TRUE(app.person.Sees("The connection to the rover broke off.")) << app.person.Screen();
+    app.person.Click("End dive");
+    EXPECT_THAT(app.TakeSent(Id::PvCommand), SizeIs(1));
+    EXPECT_TRUE(app.person.Sees("Ending"));
+    app.Wait(3s);
+    EXPECT_TRUE(app.person.Sees("The rover did not confirm that its motors are locked.")) << app.person.Screen();
+    app.person.Click("End dive");
+    EXPECT_THAT(app.TakeSent(Id::PvCommand), SizeIs(1)) << "it can be tried again";
+    app.Wait(3s);
+
+    app.CloseWindow();
+    app.NextFrame();
+    EXPECT_FALSE(app.stopped());
+    EXPECT_TRUE(app.person.Sees("The motors may still be on"));
+    app.person.Click("Close anyway");
+    EXPECT_TRUE(app.stopped());
+}
+
+// ---- Steering --------------------------------------------------------------------------------
+
+TEST(CockpitTest, HeldKeysMoveTheRover) {
+    App app;
+    app.StartDive();
     for (const ImGuiKey key : {ImGuiKey_W, ImGuiKey_A, ImGuiKey_R}) {
         app.person.Hold(key);
     }
     app.NextFrame();
     EXPECT_EQ(app.Helm().axes, (Axes{.forward = 1, .right = -1, .up = 1}));
+    app.NextFrame();
+    EXPECT_THAT(app.person.Lit(), ElementsAre("Forward", "Left", "Rise", "75%", "Medium"));
     for (const ImGuiKey key : {ImGuiKey_W, ImGuiKey_A, ImGuiKey_R}) {
         app.person.Release(key);
     }
@@ -264,28 +434,62 @@ TEST(CockpitTest, HeldKeysSteerAndSpaceLetsGo) {
         app.person.Release(key);
     }
     app.NextFrame();
-    EXPECT_EQ(app.Helm().axes, kNeutral);
-
-    app.person.Hold(ImGuiKey_W);
-    app.Hold(ImGuiKey_Space);
-    EXPECT_FALSE(app.Helm().enabled);
-    EXPECT_EQ(app.Helm().axes, kNeutral);
+    EXPECT_EQ(app.Helm().axes, kCentered);
 }
 
-TEST(CockpitTest, AHeldButtonSteersUntilTheMouseLeavesIt) {
-    App app(/*locked=*/false);
-    app.Enable();
-    const ImVec2 button = app.person.Find("Turn right  D");
-    app.person.MoveTo(button);
+TEST(CockpitTest, SpaceAndEscapeStopAndTheNextKeyMovesAgain) {
+    App app;
+    app.StartDive();
+    for (const ImGuiKey stop : {ImGuiKey_Space, ImGuiKey_Escape}) {
+        app.Hold(ImGuiKey_W);
+        EXPECT_EQ(app.Helm().axes, kForward);
+        app.person.Press(stop);
+        EXPECT_EQ(app.Helm().axes, kCentered) << "W is still held";
+        EXPECT_TRUE(app.person.Sees("Paused: let go of all keys first."));
+        app.Release(ImGuiKey_W);
+        app.Hold(ImGuiKey_W);
+        EXPECT_EQ(app.Helm().axes, kForward) << "it moves again without another start";
+        app.Release(ImGuiKey_W);
+    }
+    EXPECT_THAT(app.TakeSent(Id::PvCommand), SizeIs(1)) << "only the unlock at the start";
+}
+
+TEST(CockpitTest, AClickOnStopStopsKeysAndPolicy) {
+    App app;
+    app.StartDive();
+    app.Hold(ImGuiKey_W);
+    app.person.Click("Stop");
+    EXPECT_EQ(app.Helm().axes, kCentered) << "W is still held";
+    app.Release(ImGuiKey_W);
+    app.person.Click("Hold heading");
+    EXPECT_TRUE(app.Helm().assist_on);
+    app.person.MoveTo(app.person.Find("Stop"));
+    app.person.HoldMouse();
+    app.NextFrame();
+    EXPECT_FALSE(app.Helm().assist_on);
+    app.Hold(ImGuiKey_W);
+    EXPECT_EQ(app.Helm().axes, kCentered) << "the mouse still holds it";
+    app.person.ReleaseMouse();
+    app.NextFrame();
+    app.Release(ImGuiKey_W);
+    app.Hold(ImGuiKey_W);
+    EXPECT_EQ(app.Helm().axes, kForward);
+}
+
+TEST(CockpitTest, AKeyOnTheScreenMovesTheRoverUntilTheMouseLeavesIt) {
+    App app;
+    app.StartDive();
+    const ImVec2 key = app.person.Find("Right");
+    app.person.MoveTo(key);
     app.person.HoldMouse();
     app.NextFrame();
     EXPECT_EQ(app.Helm().axes, Axes{.right = 1});
     app.person.MoveTo({3.0F, 3.0F});
     app.NextFrame();
-    EXPECT_EQ(app.Helm().axes, kNeutral);
-    app.person.MoveTo(button);
+    EXPECT_EQ(app.Helm().axes, kCentered);
+    app.person.MoveTo(key);
     app.NextFrame();
-    EXPECT_EQ(app.Helm().axes, kNeutral) << "coming back is not a new press";
+    EXPECT_EQ(app.Helm().axes, kCentered) << "coming back is not a new press";
     app.person.ReleaseMouse();
     app.NextFrame();
     app.person.HoldMouse();
@@ -293,271 +497,277 @@ TEST(CockpitTest, AHeldButtonSteersUntilTheMouseLeavesIt) {
     EXPECT_EQ(app.Helm().axes, Axes{.right = 1});
     app.person.ReleaseMouse();
     app.NextFrame();
-    EXPECT_EQ(app.Helm().axes, kNeutral);
-
-    // The same place on the screen now belongs to "Enable laptop controls".
-    app.person.Click("Stop & release");
-    EXPECT_FALSE(app.Helm().enabled);
+    EXPECT_EQ(app.Helm().axes, kCentered);
 }
 
-TEST(CockpitTest, StopActsWhenTheMouseGoesDown) {
-    App app(/*locked=*/false);
-    app.Enable();
+TEST(CockpitTest, AKeyThatIsHeldDuringTheStartDoesNotMoveTheRover) {
+    App app;
+    app.person.Click("Start dive");
     app.Hold(ImGuiKey_W);
-    app.person.MoveTo(app.person.Find("Stop & release"));
-    app.person.HoldMouse();
-    app.NextFrame();
-    EXPECT_FALSE(app.Helm().enabled);
-}
-
-TEST(CockpitTest, StickStrengthChangesOnlyBetweenMovements) {
-    App app(/*locked=*/false);
-    EXPECT_EQ(app.Helm().strength_percent, 25);
-    app.person.Click("50%");
-    EXPECT_EQ(app.Helm().strength_percent, 50);
-    app.Enable();
-    app.person.MoveTo(app.person.Find("75%"));
-    app.person.HoldMouse();
-    app.NextFrame();
-    // A key that goes down at the end of the click comes first.
-    app.person.Hold(ImGuiKey_W);
-    app.person.ReleaseMouse();
-    app.NextFrame();
-    EXPECT_EQ(app.Helm().strength_percent, 50);
-    EXPECT_EQ(app.Helm().axes, Axes{.forward = 1});
-    app.person.Click("75%");
-    EXPECT_EQ(app.Helm().strength_percent, 50);
+    app.person.Click("Yes, start the motors");
+    app.Wait(200ms);
+    EXPECT_TRUE(app.motors_unlocked);
+    EXPECT_EQ(app.Helm().axes, kCentered);
+    EXPECT_TRUE(app.person.Sees("Paused: let go of all keys first."));
     app.Release(ImGuiKey_W);
-    app.person.Click("75%");
-    EXPECT_EQ(app.Helm().strength_percent, 75);
-    app.person.Click("25%");
-    EXPECT_EQ(app.Helm().strength_percent, 25);
+    app.Hold(ImGuiKey_W);
+    EXPECT_EQ(app.Helm().axes, kForward);
 }
 
-TEST(CockpitTest, AKeyHeldSinceBeforeTheUnlockDoesNotStartAMovement) {
-    for (const std::optional<bool> locked : {std::optional<bool>(), std::optional(true)}) {
-        App app(locked);
-        app.Enable();
-        EXPECT_FALSE(app.Helm().can_move);
-        app.Hold(ImGuiKey_W);
-        app.person.Click("Unlock motors…");
-        EXPECT_TRUE(app.Helm().enabled);
-        EXPECT_EQ(app.Helm().axes, kNeutral);
-        app.person.Click("Cancel");
-        app.Report(false);
+TEST(CockpitTest, AKeyBeforeTheDiveSaysWhatIsMissing) {
+    App app;
+    app.person.Press(ImGuiKey_W);
+    EXPECT_TRUE(app.person.Sees("The motors are off. Click Start dive first."));
+    EXPECT_FALSE(app.Helm().steering);
+    app.Wait(4s);
+    EXPECT_FALSE(app.person.Sees("The motors are off. Click Start dive first."));
+}
+
+// On 2026-12-27 a click beside the window and the Shift key each ended the control for good.
+TEST(CockpitTest, AnotherWindowInFrontOnlyPausesTheDive) {
+    App app;
+    app.StartDive();
+    app.Hold(ImGuiKey_W);
+    app.Focus(false);
+    app.Wait(5s);
+    EXPECT_EQ(app.Helm().axes, kCentered);
+    EXPECT_TRUE(app.Helm().steering) << "the rover still gets centered sticks";
+    EXPECT_TRUE(app.person.Sees("Paused"));
+    EXPECT_TRUE(app.person.Sees("Paused: another window is in front. Click this one to go on."));
+    app.Release(ImGuiKey_W);
+    app.Focus(true);
+    app.Wait(500ms);
+    app.Hold(ImGuiKey_W);
+    EXPECT_EQ(app.Helm().axes, kForward);
+    EXPECT_THAT(app.TakeSent(Id::PvCommand), SizeIs(1)) << "only the unlock at the start";
+}
+
+TEST(CockpitTest, AKeyThatIsHeldWhenTheWindowComesBackHasToBeLetGo) {
+    App app;
+    app.StartDive();
+    app.Hold(ImGuiKey_W);
+    app.Focus(false);
+    app.Release(ImGuiKey_W);  // GLFW says so, although the key is still down.
+    app.Focus(true);
+    app.Wait(100ms);
+    app.person.Hold(ImGuiKey_W);  // macOS repeats the key, and GLFW calls it a new press.
+    for (int i = 0; i < 40; ++i) {
         app.NextFrame();
-        app.NextFrame();
-        EXPECT_TRUE(app.Helm().can_move);
-        EXPECT_TRUE(app.person.Sees("Release the movement keys and mouse button to start."));
-        EXPECT_EQ(app.Helm().axes, kNeutral);
+        EXPECT_EQ(app.Helm().axes, kCentered);
+    }
+    EXPECT_TRUE(app.person.Sees("Paused: let go of all keys first."));
+    app.Release(ImGuiKey_W);
+    app.Hold(ImGuiKey_W);
+    EXPECT_EQ(app.Helm().axes, kForward);
+}
+
+TEST(CockpitTest, ShiftDoesNotMatterAndOtherModifiersOnlyPause) {
+    App app;
+    app.StartDive();
+    app.Hold(ImGuiMod_Shift);
+    app.Hold(ImGuiKey_W);
+    EXPECT_EQ(app.Helm().axes, kForward);
+    app.Release(ImGuiMod_Shift);
+    EXPECT_EQ(app.Helm().axes, kForward);
+    for (const ImGuiKey modifier : {ImGuiMod_Ctrl, ImGuiMod_Super, ImGuiMod_Alt}) {
+        app.Hold(modifier);
+        EXPECT_EQ(app.Helm().axes, kCentered);
+        EXPECT_TRUE(app.Helm().steering);
+        app.Release(modifier);
         app.Release(ImGuiKey_W);
         app.Hold(ImGuiKey_W);
-        EXPECT_EQ(app.Helm().axes, Axes{.forward = 1});
+        EXPECT_EQ(app.Helm().axes, kForward);
     }
 }
 
-TEST(CockpitTest, DoesNotResumeAfterLosingTheKeyboard) {
-    App app(/*locked=*/false);
-    app.Enable();
-    app.Hold(ImGuiKey_W);
-    app.window().input.focused = false;
-    app.NextFrame();
-    EXPECT_FALSE(app.Helm().enabled);
-    app.window().input.focused = true;
-    app.Release(ImGuiKey_W);
-    EXPECT_FALSE(app.Helm().enabled);
-
-    app.Enable();
-    app.person.Click("Folder…");
-    app.Hold(ImGuiKey_D);
-    EXPECT_FALSE(app.Helm().enabled);
-    EXPECT_EQ(app.Helm().axes, kNeutral);
-}
-
-TEST(CockpitTest, LeavingLetsGoAndEndsTheApp) {
-    App app(/*locked=*/false);
-    EXPECT_EQ(app.window().title(), "PowerRay Test");
-    app.Enable();
+TEST(CockpitTest, PowerChangesWithAClickOrAKeyAlsoWhileMoving) {
+    App app;
+    EXPECT_EQ(app.Helm().strength_percent, 75);
+    app.person.Click("100%");
+    EXPECT_EQ(app.Helm().strength_percent, 100);
+    app.StartDive();
     app.Hold(ImGuiKey_W);
     app.Wait(100ms);
-    EXPECT_EQ(testing::AxesOf(app.link->sent.back()), (testing::WireAxes{0, 0, 250, 0}));
-    app.window().input.close_requested = true;
-    app.NextFrame();
+    EXPECT_EQ(testing::SticksIn(app.TakeSent(Id::ManualControl).back()), Motion{.forward = 1000});
+    app.person.Press(ImGuiKey_Minus);
+    app.person.Press(ImGuiKey_KeypadSubtract);
+    app.Wait(100ms);
+    EXPECT_EQ(testing::SticksIn(app.TakeSent(Id::ManualControl).back()), Motion{.forward = 500});
+    app.person.Press(ImGuiKey_Equal);
+    EXPECT_EQ(app.Helm().strength_percent, 75);
+    for (int i = 0; i < 5; ++i) {
+        app.person.Press(ImGuiKey_KeypadAdd);
+    }
+    EXPECT_EQ(app.Helm().strength_percent, 100);
+    EXPECT_EQ(app.Helm().axes, kForward);
+}
+
+TEST(CockpitTest, TheGearIsAButtonAndTheRoverHasToConfirmIt) {
+    App app;
+    app.StartDive();
+    EXPECT_EQ(app.rover.board.speed_gear->value, SpeedGear::kMedium) << "it starts in Low by itself";
+    app.person.Click("High");
+    app.Wait(50ms);
+    EXPECT_EQ(app.rover.board.speed_gear->value, SpeedGear::kHigh);
+    app.obeys = false;
+    app.person.Click("Low");
+    app.Wait(6s);
+    EXPECT_TRUE(app.person.Sees("The rover does not take the gear Low. It stays in High.")) << app.person.Screen();
+}
+
+// ---- Leaving -----------------------------------------------------------------------------------
+
+TEST(CockpitTest, ClosingTheWindowBetweenDivesEndsTheApp) {
+    App app;
+    app.CloseWindow();
     EXPECT_TRUE(app.stopped());
-    app.Finish();
-    EXPECT_EQ(testing::AxesOf(app.link->sent.back()), testing::WireAxes{});
 }
 
-// ---- Lights and the policy --------------------------------------------------------------
-
-TEST(CockpitTest, LightsWorkWhileTheMotorsAreLocked) {
-    App app(/*locked=*/true);
-    const ImVec2 beside = app.person.Find("Hold heading");
-    app.person.Click("LED lights");
-    ASSERT_THAT(app.link->sent, ::testing::SizeIs(1));
-    EXPECT_EQ(app.link->Take().front(), (Bytes{0xfe, 4, 0, 255, 190, 170, 100, 0, 0, 0, 0x17, 0x68}));
-    EXPECT_FALSE(app.Helm().enabled);
-    const ImVec2 now = app.person.Find("Hold heading");
-    EXPECT_EQ(now.x, beside.x) << "it moved while the text beside it changed";
-    app.person.Click("LED lights");
-    EXPECT_EQ(app.link->Take().front().at(6), 0);
-}
-
-TEST(CockpitTest, ThePolicyGivesWayToEveryManualInput) {
-    App app(/*locked=*/true);
-    app.Enable();
-    app.person.Click("Hold heading");
-    EXPECT_FALSE(app.Helm().assist_on) << "the motors are locked";
-    app.Report(false);
+TEST(CockpitTest, ClosingTheWindowDuringADiveEndsTheDiveFirst) {
+    App app;
+    app.StartDive();
+    app.CloseWindow();
     app.NextFrame();
+    EXPECT_TRUE(app.person.Sees("End the dive and close?"));
+    app.person.Click("Go on driving");
+    app.Hold(ImGuiKey_W);
+    EXPECT_EQ(app.Helm().axes, kForward);
+
+    app.CloseWindow();
+    EXPECT_FALSE(app.stopped());
+    app.person.Click("End the dive and close");
+    app.Wait(50ms);
+    EXPECT_FALSE(app.motors_unlocked);
+    EXPECT_TRUE(app.stopped());
+}
+
+TEST(CockpitTest, AsksBeforeItClosesWhileTheHandsetHasTheMotorsOn) {
+    App app(/*unlocked=*/true);
+    app.CloseWindow();
+    app.NextFrame();
+    EXPECT_TRUE(app.person.Sees("Close with the motors on?"));
+    app.person.Click("Keep the window open");
+    EXPECT_FALSE(app.person.Sees("Close with the motors on?"));
+    EXPECT_FALSE(app.stopped());
+
+    app.CloseWindow();
+    app.person.Click("Close anyway");
+    EXPECT_TRUE(app.stopped());
+    EXPECT_THAT(app.TakeSent(Id::PvCommand), IsEmpty()) << "whoever drives goes on driving";
+}
+
+TEST(CockpitTest, SaysSoWhenTheMotorsDoNotStopBeforeLeaving) {
+    App app;
+    app.StartDive();
+    app.obeys = false;
+    app.CloseWindow();
+    app.person.Click("End the dive and close");
+    app.NextFrame();
+    EXPECT_TRUE(app.person.Sees("Ending the dive…"));
+    app.Wait(3s);
+    EXPECT_TRUE(app.person.Sees("The motors may still be on"));
+    EXPECT_FALSE(app.stopped());
+    app.person.Click("Close anyway");
+    EXPECT_TRUE(app.stopped());
+}
+
+// ---- Lights and the policy --------------------------------------------------------------------
+
+TEST(CockpitTest, LightsWorkBeforeTheDiveWithAClickOrAKey) {
+    App app;
+    app.person.Click("Lights");
+    EXPECT_THAT(app.TakeSent(Id::PvLightControl), ElementsAre(mavlink::EncodeLight(0, true)));
+    app.person.Press(ImGuiKey_L);
+    EXPECT_THAT(app.TakeSent(Id::PvLightControl), ElementsAre(mavlink::EncodeLight(1, false)));
+    EXPECT_FALSE(app.Helm().steering);
+}
+
+TEST(CockpitTest, ThePolicyGivesWayToEveryKey) {
+    App app;
+    app.person.Click("Hold heading");
+    EXPECT_FALSE(app.Helm().assist_on) << "the motors are off";
+    app.StartDive();
     app.person.Click("Hold heading");
     EXPECT_TRUE(app.Helm().assist_on);
-    app.NextFrame();
-    EXPECT_TRUE(app.person.Sees("Auto-turn up to 50% when idle"));
+    app.Wait(50ms);
+    EXPECT_TRUE(app.person.Sees("Hold heading: On course"));
 
     for (const ImGuiKey key : {ImGuiKey_W, ImGuiKey_A, ImGuiKey_S, ImGuiKey_D, ImGuiKey_R, ImGuiKey_F}) {
         app.Hold(key);
-        EXPECT_EQ(app.Helm().assist_status, "Manual");
+        EXPECT_EQ(app.Helm().assist_status, "You are steering");
         app.Release(key);
-        EXPECT_EQ(app.Helm().assist_status, "Acquiring");
+        EXPECT_EQ(app.Helm().assist_status, "Taking over");
     }
     // Opposite keys cancel each other, but a person is steering.
     app.person.Hold(ImGuiKey_A);
     app.Hold(ImGuiKey_D);
-    EXPECT_EQ(app.Helm().axes, kNeutral);
-    EXPECT_EQ(app.Helm().assist_status, "Manual");
+    EXPECT_EQ(app.Helm().axes, kCentered);
+    EXPECT_EQ(app.Helm().assist_status, "You are steering");
     app.person.Release(ImGuiKey_A);
     app.Release(ImGuiKey_D);
 
-    // The policy waits until the mouse is up, even if it has left the button.
-    app.person.MoveTo(app.person.Find("Forward  W"));
+    // The policy waits until the mouse is up, even if it has left the key.
+    app.person.MoveTo(app.person.Find("Forward"));
     app.person.HoldMouse();
     app.NextFrame();
-    EXPECT_EQ(app.Helm().assist_status, "Manual");
     app.person.MoveTo({3.0F, 3.0F});
     app.NextFrame();
-    EXPECT_EQ(app.Helm().axes, kNeutral);
-    EXPECT_EQ(app.Helm().assist_status, "Manual");
+    EXPECT_EQ(app.Helm().axes, kCentered);
+    EXPECT_EQ(app.Helm().assist_status, "You are steering");
     app.person.ReleaseMouse();
-    app.NextFrame();
-    EXPECT_EQ(app.Helm().assist_status, "Acquiring");
-    app.NextFrame();
-    EXPECT_EQ(app.Helm().assist_status, "Holding");
+    app.Wait(50ms);
+    EXPECT_EQ(app.Helm().assist_status, "On course");
 
-    // It stays off after the operator has left the controls.
-    app.window().input.focused = false;
-    app.NextFrame();
+    app.person.Press(ImGuiKey_H);
     EXPECT_FALSE(app.Helm().assist_on);
-    app.window().input.focused = true;
-    app.Enable();
-    EXPECT_FALSE(app.Helm().assist_on);
+    app.person.Press(ImGuiKey_H);
+    EXPECT_TRUE(app.Helm().assist_on);
+    app.Focus(false);
+    app.Focus(true);
+    EXPECT_FALSE(app.Helm().assist_on) << "after a pause the pilot decides again";
 }
 
 TEST(CockpitTest, ThePolicyNeedsItsMeasurements) {
-    App app(/*locked=*/false);
+    App app;
     app.policy_ready = false;
-    app.Enable();
+    app.StartDive();
+    app.person.MoveTo(app.person.Find("Hold heading"));
+    app.Wait(1s);
+    EXPECT_TRUE(app.person.Sees("Turns the rover back")) << app.person.Screen();
+    EXPECT_THAT(app.person.Screen(), ::testing::HasSubstr("No heading from the rover."));
     app.person.Click("Hold heading");
     EXPECT_FALSE(app.Helm().assist_on);
-    EXPECT_TRUE(app.person.Sees("Keep still 2 s"));
 }
 
-TEST(CockpitTest, ThePolicyLimitIsIndependentOfTheStickStrength) {
-    App app(/*locked=*/false);
+TEST(CockpitTest, ThePolicysLimitIsInTheDetails) {
+    App app;
     EXPECT_EQ(app.Helm().assist_limit_percent, 50);
-    for (const int percent : kAssistLimits) {
-        app.ClickPolicyLimit(percent);
-        EXPECT_EQ(app.Helm().assist_limit_percent, percent);
-        EXPECT_EQ(app.Helm().strength_percent, 25);
-    }
-    app.Enable();
-    app.person.Hold(ImGuiKey_A);
-    app.Hold(ImGuiKey_D);
-    app.ClickPolicyLimit(25);
-    EXPECT_EQ(app.Helm().assist_limit_percent, 75) << "it changed while a person was steering";
-    app.person.Release(ImGuiKey_A);
-    app.Release(ImGuiKey_D);
-    app.ClickPolicyLimit(25);
-    app.person.Click("75%");
-    EXPECT_EQ(app.Helm().assist_limit_percent, 25);
+    app.person.Click("Details");
+    app.person.Click("15%");
+    EXPECT_EQ(app.Helm().assist_limit_percent, 15);
     EXPECT_EQ(app.Helm().strength_percent, 75);
-
+    app.StartDive();
     app.person.Click("Hold heading");
-    app.ClickPolicyLimit(75);
-    EXPECT_EQ(app.Helm().assist_limit_percent, 25) << "it changed while the policy was steering";
-    app.person.Click("Hold heading");
-    app.ClickPolicyLimit(75);
-    EXPECT_EQ(app.Helm().assist_limit_percent, 75);
+    app.person.Click("75%", /*skip=*/1);
+    EXPECT_EQ(app.Helm().assist_limit_percent, 15) << "it changed while the policy was steering";
 }
 
-// ---- The motors --------------------------------------------------------------------------
-
-TEST(CockpitTest, UnlockingAsksFirst) {
-    App app(/*locked=*/true);
-    app.person.Click("Unlock motors…");
-    app.person.Click("Cancel");
-    EXPECT_FALSE(app.Helm().motors.pending);
-    TakeAll(app.rest().events);
-    app.person.Click("Unlock motors…");
-    EXPECT_FALSE(app.Helm().motors.pending);
-    app.person.Click("Confirm and unlock");
-    EXPECT_TRUE(app.Helm().motors.pending);
-    EXPECT_FALSE(app.Helm().motors.motion_permitted) << "the rover has not confirmed it";
-
-    std::vector<std::string_view> events;
-    for (const Event& event : TakeAll(app.rest().events)) {
-        events.push_back(Name(event));
-    }
-    // The state is first "Unlock queued" and then "Unlock sent".
-    EXPECT_THAT(events, ElementsAre("unlock_intent", "motor_requested", "motor_state", "motor_written", "motor_state"));
+TEST(CockpitTest, TheHandsetCanHaveTheSticksBack) {
+    App app;
+    app.StartDive();
+    app.person.Click("Details");
+    app.person.Click("Give the sticks to the handset");
+    app.Wait(50ms);
+    EXPECT_FALSE(app.Helm().steering);
+    EXPECT_TRUE(app.motors_unlocked);
+    EXPECT_TRUE(app.person.Sees("Take over"));
 }
 
-TEST(CockpitTest, NoKeyCanConfirmTheUnlock) {
-    for (const ImGuiKey key : {ImGuiKey_Enter, ImGuiKey_KeypadEnter, ImGuiKey_Space, ImGuiKey_Escape}) {
-        App app(/*locked=*/true);
-        app.person.Click("Unlock motors…");
-        app.NextFrame();
-        EXPECT_TRUE(app.person.Sees("Confirm and unlock"));
-        app.person.Press(key);
-        EXPECT_FALSE(app.person.Sees("Confirm and unlock")) << ImGui::GetKeyName(key);
-        EXPECT_FALSE(app.Helm().motors.pending) << ImGui::GetKeyName(key);
-    }
-}
+// ---- What it shows ------------------------------------------------------------------------------
 
-TEST(CockpitTest, LockingDoesNotAsk) {
-    App app(/*locked=*/false);
-    app.Enable();
-    app.person.Click("Lock motors");
-    EXPECT_TRUE(app.Helm().motors.pending);
-    EXPECT_EQ(app.Helm().motors.label, "Lock sent");
-    EXPECT_FALSE(app.Helm().enabled);
-}
-
-TEST(CockpitTest, TheUnlockQuestionBelongsToOneConnection) {
-    for (const bool reconnected : {false, true}) {
-        App app(/*locked=*/true);
-        app.person.Click("Unlock motors…");
-        app.NextFrame();
-        EXPECT_TRUE(app.person.Sees("Confirm and unlock"));
-        if (reconnected) {
-            ++app.rover.generation;
-        } else {
-            app.rover.connected = false;
-        }
-        app.NextFrame();
-        app.NextFrame();
-        EXPECT_FALSE(app.person.Sees("Confirm and unlock"));
-        EXPECT_EQ(app.person.Sees("Offline"), !reconnected);
-        EXPECT_FALSE(app.Helm().motors.pending);
-    }
-}
-
-// ---- What it shows -----------------------------------------------------------------------
-
-TEST(CockpitTest, ShowsWhetherThePictureIsLive) {
-    App app(/*locked=*/true);
-    EXPECT_TRUE(app.person.Sees("Waiting for video"));
-    EXPECT_TRUE(app.person.Sees("Connecting to camera…"));
+TEST(CockpitTest, ShowsThePictureOrWhyThereIsNone) {
+    App app;
+    EXPECT_TRUE(app.person.Sees("Connecting to the camera…"));
     app.rest().camera_status.Publish({"The camera does not answer"});
     app.NextFrame();
     EXPECT_TRUE(app.person.Sees("The camera does not answer"));
@@ -565,95 +775,105 @@ TEST(CockpitTest, ShowsWhetherThePictureIsLive) {
     app.rest().camera_frame.Publish({.at = app.Now(), .id = 7, .width = 4, .height = 2, .rgb = Bytes(4 * 2 * 3)});
     app.NextFrame();
     EXPECT_EQ(app.window().picture_id, 7U);
-    EXPECT_TRUE(app.person.Sees("Live"));
-    EXPECT_TRUE(app.person.Sees("4 × 2   ·   7 frames"));
+    EXPECT_FALSE(app.person.Sees("The camera does not answer"));
+    app.Wait(3s);
+    EXPECT_TRUE(app.person.Sees("The picture stopped 3 s ago"));
+}
+
+TEST(CockpitTest, ShowsHowTheRoverIsDoing) {
+    App app;
+    EXPECT_TRUE(app.person.Sees("No heading"));
+    app.window().size = {1220.0F, 790.0F};
+    app.rover.board.depth_m = {2.46F, app.Now()};
+    app.rover.board.battery = {Battery{.volts = 15.9, .amps = 6.2, .percent = 64}, app.Now()};
+    app.rover.board.attitude = {Attitude{.roll_rad = 0.2F, .pitch_rad = -0.5F, .yaw_rad = -0.5F}, app.Now()};
+    app.NextFrame();
+    for (const char* text : {"2.5 m", "8 ft", "64%", "6 A", "11° right", "29° down", "331°"}) {
+        EXPECT_TRUE(app.person.Sees(text)) << text;
+    }
+    app.person.MoveTo(app.person.Find("331°"));
     app.Wait(1s);
-    EXPECT_FALSE(app.person.Sees("Live"));
-    EXPECT_TRUE(app.person.Sees("Feed stalled · last frame"));
-}
-
-TEST(CockpitTest, OldReportsKeepTheirAgeAndMissingSpeedsAreNotZero) {
-    App app(/*locked=*/true);
-    app.rover.board.in_water = Report<bool>{false, app.Now() - 6s};
-    app.rover.board.motor_rpm = {Report<std::uint16_t>{0, app.Now()}, Report<std::uint16_t>{400, app.Now() - 6s},
-                                 Report<std::uint16_t>{240, app.Now()}};
+    EXPECT_TRUE(app.person.Sees("Which way the rover looks"));
+    app.rover.board.depth_m->value = -0.03F;
     app.NextFrame();
-    EXPECT_TRUE(app.person.Sees("Last water report · dry · 6 s ago"));
-    EXPECT_TRUE(app.person.Sees("Motor RPM · 0 / — / 240"));
-    EXPECT_TRUE(app.person.Sees("Mac sent · No stick frame sent"));
-    EXPECT_TRUE(app.person.Sees("Rover echoed · No echo received"));
-}
-
-TEST(CockpitTest, RollExpiresAndDepthHoldFollowsTheRover) {
-    App app(/*locked=*/true);
-    app.rover.board.depth_hold = true;
-    app.rover.board.roll_rad = Report<float>{-0.5F, app.Now()};
-    app.NextFrame();
-    EXPECT_TRUE(app.person.Sees("Roll · -28.6°     Depth hold · On"));
-    app.rover.board.depth_hold = false;
-    app.rover.board.roll_rad = Report<float>{0.0F, app.Now()};
-    app.NextFrame();
-    EXPECT_TRUE(app.person.Sees("Roll · +0.0°     Depth hold · Off"));
-    app.rover.board.depth_hold.reset();
-    app.Wait(2s);
-    EXPECT_TRUE(app.person.Sees("Roll · —     Depth hold · —"));
-}
-
-TEST(CockpitTest, LongTextsStillFit) {
-    App app(/*locked=*/false);
-    const StickReport sticks{.at = app.Now(), .axes = {-750, 750, 750, 0}};
-    app.rover.board.stick_echo = app.rover.board.last_directional_echo = sticks;
-    app.rover.board.light_percent = Report<int>{100, app.Now()};
-    app.rover.board.motor_rpm.fill(Report<std::uint16_t>{65535, app.Now()});
-    app.recorder.error =
-        "Could not start recording · Could not create /Volumes/An external disk with a long name/Dives in "
-        "December 2026/Biscayne Bay: No space left on device";
-    app.recorder.last = {.directory = "/dives/1",
-                         .detail =
-                             "partial · 0 candidates · 0 active · 0 marks · The disk was too slow: 1234 pictures and "
-                             "5678 rover messages were lost · 2 camera interruption(s)",
-                         .needs_review = true};
-    app.person.Click("Unlock motors…");
-    app.person.Click("Cancel");
-    app.recorder.error.clear();
-    app.recorder.notes.site = std::string(200, 'W');
-    app.NextFrame();
-    EXPECT_TRUE(app.person.Sees("partial · 0 candidates · 0 active"));
+    EXPECT_TRUE(app.person.Sees("0.0 m")) << "nothing is above the water";
+    app.Wait(3s);
+    for (const char* text : {"0.0 m", "64%", "331°"}) {
+        EXPECT_FALSE(app.person.Sees(text)) << text << " is old";
+    }
 }
 
 TEST(CockpitTest, SaysHowToWatchWithLichtblickAndWhoDoes) {
-    App app(/*locked=*/true);
-    EXPECT_FALSE(app.person.Sees("Lichtblick"));
-    app.rest().lichtblick.Publish({.address = "ws://localhost:8765", .viewers = 0, .error = {}});
-    app.person.MoveTo(app.person.Find("Lichtblick"));
-    app.Wait(1s);
-    EXPECT_TRUE(app.person.Sees("To watch live, ")) << app.person.Screen();
+    App app;
+    app.window().size = {1220.0F, 1400.0F};
+    app.person.Click("Details");
+    EXPECT_FALSE(app.person.Sees("Live view in Lichtblick"));
     app.rest().lichtblick.Publish({.address = "ws://localhost:8765", .viewers = 2, .error = {}});
+    app.person.Click("Live view in Lichtblick");
     app.NextFrame();
-    EXPECT_TRUE(app.person.Sees("Lichtblick · 2"));
+    EXPECT_TRUE(app.person.Sees("ws://localhost:8765"));
+    EXPECT_TRUE(app.person.Sees("Watching now"));
     app.rest().lichtblick.Publish({.address = {}, .viewers = 0, .error = "Another program uses port 8765"});
     app.NextFrame();
     EXPECT_TRUE(app.person.Sees("Another program uses port 8765"));
 }
 
-// ---- Recording ---------------------------------------------------------------------------
+TEST(CockpitTest, EverythingCanBeReadInEverySizeAndByNight) {
+    App app;
+    app.rover.board.attitude = {Attitude{.roll_rad = -3.0F, .pitch_rad = -1.2F, .yaw_rad = 3.1F}, app.Now()};
+    app.rover.board.depth_m = {88.8F, app.Now()};
+    app.rover.board.battery = {Battery{.volts = 13.9, .amps = 12.0, .percent = 9}, app.Now()};
+    app.rover.board.stick_echo = {.at = app.Now(), .motion = {.forward = -125, .right = -1000, .up = -1000}};
+    app.rover.board.motors.fill(Report<MotorReadout>{{.rpm = 65535, .amps_candidate = 12.0F}, app.Now()});
+    app.StartDive();
+    const std::string long_name(200, 'W');
+    app.recorder.active = {.start = app.Now() - 6000s,
+                           .directory = "/dives/" + long_name,
+                           .video_bytes = 1,
+                           .imu_messages = 1,
+                           .coverage = {}};
+    app.recorder.active->coverage.alerts = 3;
+    app.recorder.active->coverage.alert_detail = "The disk was too slow: 1234 pictures and 5678 messages were lost";
+    app.recorder.error = "Could not create /Volumes/An external disk with a long name/Dives in December: No space left";
+    for (const ImVec2 size : {testing::kSmallestWindow, ImVec2(1220.0F, 790.0F), ImVec2(2200.0F, 1300.0F)}) {
+        app.window().size = size;
+        // NextFrame checks every text on the screen.
+        app.person.Click("Details");
+        app.person.Click("Night");
+        app.person.Click("Details");
+        app.person.Click("Day");
+        EXPECT_TRUE(app.person.Sees("Could not create")) << app.person.Screen();
+        app.Focus(false);
+        app.Focus(true);
+    }
+    app.recorder.active.reset();
+    app.recorder.last = {.directory = "/dives/1",
+                         .duration = 3000s,
+                         .coverage = {},
+                         .problems = {"The disk was too slow: 1234 pictures and 5678 messages were lost",
+                                      "The camera was away for 12 s"}};
+    app.person.Click("End dive");
+    app.window().size = testing::kSmallestWindow;
+    app.Wait(500ms);
+    EXPECT_TRUE(app.person.Sees("The disk was too slow"));
+}
+
+// ---- Recording ------------------------------------------------------------------------------------
 
 TEST(CockpitTest, RecordsAndMarksMoments) {
-    App app(/*locked=*/true);
-    app.person.Click("●  Record locally");
-    EXPECT_THAT(app.TakeRecorderCommands<StartRecording>(), ::testing::SizeIs(1));
-    const Time start = app.Now();
+    App app;
+    EXPECT_FALSE(app.person.Sees("1 Sync"));
+    app.person.Click("Record");
+    EXPECT_THAT(app.TakeRecorderCommands<StartRecording>(), SizeIs(1));
+    const Time start = app.Now() - 83s;
     app.recorder.active = {
-        .start = start, .directory = "/dives/1", .video_bytes = 12'000'000, .imu_messages = 34, .coverage = {}};
-    app.recorder.active->coverage.waiting = "Waiting for video";
+        .start = start, .directory = "/dives/1", .video_bytes = 1, .imu_messages = 1, .coverage = {}};
     app.NextFrame();
-    EXPECT_TRUE(app.person.Sees("12 MB  ·  34 IMU"));
-    EXPECT_TRUE(app.person.Sees("Waiting for video"));
+    EXPECT_TRUE(app.person.Sees("01:23"));
 
-    app.person.Click("1  Sync");
+    app.person.Click("1 Sync");
     app.person.Press(ImGuiKey_2);
     app.person.Press(ImGuiKey_Keypad3);
-    EXPECT_TRUE(app.person.Sees("00:00  3  Depart"));
     std::vector<std::string> kinds;
     for (const AddMark& mark : app.TakeRecorderCommands<AddMark>()) {
         EXPECT_EQ(mark.dive_start, start);
@@ -661,63 +881,161 @@ TEST(CockpitTest, RecordsAndMarksMoments) {
     }
     EXPECT_THAT(kinds, ElementsAre("sync", "pass", "depart"));
 
-    app.person.Click("Unlock motors…");
+    app.person.Click("Start dive");
     app.person.Press(ImGuiKey_4);
     EXPECT_THAT(app.TakeRecorderCommands<AddMark>(), IsEmpty()) << "a question is open";
-    app.person.Click("Cancel");
-    app.person.Click("■  Stop recording");
-    EXPECT_THAT(app.TakeRecorderCommands<StopRecording>(), ::testing::SizeIs(1));
+    app.person.Click("Not yet");
+    const std::string_view time = "01:2";
+    const auto button = std::ranges::find_if(app.window().shown(),
+                                             [&](const ui::Shown& shown) { return shown.text.starts_with(time); });
+    ASSERT_NE(button, app.window().shown().end());
+    app.person.MoveTo((button->min + button->max) / 2.0F);
+    app.person.HoldMouse();
+    app.Wait(1s);  // The time on the button changes meanwhile.
+    app.person.ReleaseMouse();
+    app.NextFrame();
+    EXPECT_THAT(app.TakeRecorderCommands<StopRecording>(), SizeIs(1));
 }
 
-TEST(CockpitTest, TypingNotesNeverSteers) {
-    App app(/*locked=*/false);
-    app.Enable();
-    app.Hold(ImGuiKey_W);
-    app.person.Click("Dive setup…");
-    EXPECT_FALSE(app.Helm().enabled);
-    app.Release(ImGuiKey_W);
-    app.person.Click("Pool • lane 1 or reef • bend A");
-    app.person.Hold(ImGuiKey_D);
+TEST(CockpitTest, ADoubleClickOnRecordDoesNotStopItAgain) {
+    App app;
+    app.person.Click("Record");
+    app.recorder.active = {
+        .start = app.Now(), .directory = "/dives/1", .video_bytes = 1, .imu_messages = 1, .coverage = {}};
+    app.NextFrame();
+    app.person.HoldMouse();
+    app.NextFrame();
+    app.person.ReleaseMouse();
+    app.NextFrame();
+    EXPECT_THAT(app.TakeRecorderCommands<StopRecording>(), IsEmpty());
+    app.Wait(500ms);
+    app.person.HoldMouse();
+    app.NextFrame();
+    app.person.ReleaseMouse();
+    app.NextFrame();
+    EXPECT_THAT(app.TakeRecorderCommands<StopRecording>(), SizeIs(1));
+}
+
+TEST(CockpitTest, BetweenDivesTheCardSaysHowTheLastOneWasRecorded) {
+    App app;
+    EXPECT_TRUE(app.person.Sees("Before the dive"));
+    app.recorder.last = {
+        .directory = "/dives/1", .duration = 754s, .coverage = {.windows = 71, .active_windows = 44}, .problems = {}};
+    app.NextFrame();
+    EXPECT_TRUE(app.person.Sees("Last recording, 12:34"));
+    EXPECT_TRUE(app.person.Sees("Complete"));
+    EXPECT_TRUE(app.person.Sees("71 training windows, 44 with movement"));
+    app.recorder.last->problems = {"The camera was away for 12 s"};
+    app.NextFrame();
+    EXPECT_TRUE(app.person.Sees("The camera was away for 12 s"));
+    EXPECT_FALSE(app.person.Sees("Complete"));
+    app.person.Click("Hide");
+    app.NextFrame();
+    EXPECT_TRUE(app.person.Sees("Before the dive"));
+
+    app.StartDive();
+    EXPECT_FALSE(app.person.Sees("Before the dive")) << "nothing covers the picture during a dive";
+}
+
+TEST(CockpitTest, KeepsNotesForTheNextDives) {
+    App app;
+    app.person.Click("Dive notes…");
+    app.person.Click("Pool, lane 1");
     app.person.Type("Deep reef");
-    EXPECT_EQ(app.Helm().axes, kNeutral);
-    app.Release(ImGuiKey_D);
-    app.person.Click("Visibility, current, trim, changes to the camera");
+    app.person.Click("Visibility, current, changes to the camera");
     std::string long_note;
     for (int i = 0; i < 250; ++i) {
         long_note += "é";
     }
     app.person.Type(long_note);
-    app.person.Click("Save setup");
-    EXPECT_FALSE(app.Helm().enabled);
+    app.person.Click("Save");
     const std::vector<SetDiveNotes> saved = app.TakeRecorderCommands<SetDiveNotes>();
-    ASSERT_THAT(saved, ::testing::SizeIs(1));
+    ASSERT_THAT(saved, SizeIs(1));
     EXPECT_EQ(saved[0].notes.site, "Deep reef");
     EXPECT_EQ(saved[0].notes.notes, long_note.substr(0, 200 * std::string("é").size()));
+
+    app.person.Click("Dive notes…");
+    app.person.Click("Cancel");
+    EXPECT_THAT(app.TakeRecorderCommands<SetDiveNotes>(), IsEmpty());
 }
 
-TEST(CockpitTest, TheRecordingFolderHasToBeAnAbsolutePath) {
-    App app(/*locked=*/true);
-    app.person.Click("Folder…");
+TEST(CockpitTest, TypingNeverSteersAndAFolderHasToBeAnAbsolutePath) {
+    App app;
+    app.window().size = {1220.0F, 1400.0F};
+    app.StartDive();
+    app.person.Click("Details");
+    app.person.Click("Another folder…");
+    app.NextFrame();
+    EXPECT_TRUE(app.person.Sees("Paused: a question is open."));
     app.person.Click("/dives");
     app.person.Press(ImGuiKey_Home);
     app.person.Press(ImGuiKey_Delete);
-    app.person.Click("Done");
-    EXPECT_TRUE(app.person.Sees("Done"));
-    EXPECT_THAT(app.TakeRecorderCommands<SetRecordingFolder>(), IsEmpty());
-    app.person.Click("dives");
-    app.person.Press(ImGuiKey_Home);
-    app.person.Type("/deep ");
-    app.person.Click("Done");
-    const std::vector<SetRecordingFolder> chosen = app.TakeRecorderCommands<SetRecordingFolder>();
-    ASSERT_THAT(chosen, ::testing::SizeIs(1));
-    EXPECT_EQ(chosen[0].folder, "/deep dives");
+    app.person.Hold(ImGuiKey_D);
+    app.person.Type("d");
+    EXPECT_EQ(app.Helm().axes, kCentered);
+    app.Release(ImGuiKey_D);
+    app.person.Click("Use this folder");
     app.NextFrame();
-    EXPECT_FALSE(app.person.Sees("Done"));
-
-    app.person.Click("Folder…");
+    EXPECT_TRUE(app.person.Sees("Use this folder")) << "\"ddives\" is not an absolute path";
     app.person.Press(ImGuiKey_Escape);
-    EXPECT_FALSE(app.person.Sees("Done"));
+    app.NextFrame();
+    EXPECT_FALSE(app.person.Sees("Use this folder"));
     EXPECT_THAT(app.TakeRecorderCommands<SetRecordingFolder>(), IsEmpty());
+
+    app.person.Click("Another folder…");
+    app.person.Click("/dives");
+    app.person.Press(ImGuiKey_Home);
+    app.person.Type("/deep");
+    app.person.Click("Use this folder");
+    const std::vector<SetRecordingFolder> chosen = app.TakeRecorderCommands<SetRecordingFolder>();
+    ASSERT_THAT(chosen, SizeIs(1));
+    EXPECT_EQ(chosen[0].folder, "/deep/dives");
+    app.Hold(ImGuiKey_W);
+    EXPECT_EQ(app.Helm().axes, kForward) << "the dive goes on";
+}
+
+// ---- Replay ------------------------------------------------------------------------------------------
+
+/// The window alone. Nobody listens to it, as in a replay.
+struct ReplayWindow {
+    explicit ReplayWindow(runtime::Setup& setup)
+        : cockpit(setup, [this](const std::string& title) {
+              auto opened = std::make_unique<testing::PretendWindow>(title);
+              window = opened.get();
+              return opened;
+          }) {}
+    void Start(Time now) { cockpit.Start(now); }
+    void Step(Time now) { cockpit.Step(now); }
+    std::optional<Time> NextWake() const { return cockpit.NextWake(); }
+
+    testing::PretendWindow* window = nullptr;
+    Cockpit cockpit;
+};
+
+TEST(CockpitTest, AReplayShowsTheDiveWithoutAnyButtonForTheRover) {
+    runtime::testing::Bench<ReplayWindow> bench;
+    auto& rover = bench.Sender<RoverState>("rover");
+    auto& helm = bench.Sender<HelmState>("helm");
+    bench.Start();
+    bench.clock().AdvanceTo(75s);
+    RoverState recorded{.connected = true};
+    recorded.board.heartbeat = recorded.board.any_message = 75s;
+    recorded.board.motors_unlocked = {true, 75s};
+    recorded.board.speed_gear = {SpeedGear::kLow, 75s};
+    rover.Publish(recorded);
+    helm.Publish({.at = 75s, .steering = true, .can_move = true, .axes = kForward, .strength_percent = 50});
+    bench.RunFor(100ms);
+
+    const testing::Person person(*bench.component().window, [&] { bench.RunFor(25ms); });
+    EXPECT_TRUE(person.Sees("Replay 01:15"));
+    EXPECT_TRUE(person.Sees("Driving"));
+    EXPECT_THAT(person.Lit(), ElementsAre("Forward", "50%", "Low")) << "the gear that the rover reported";
+    for (const char* text : {"Start dive", "End dive", "Take over", "Record", "Before the dive"}) {
+        EXPECT_FALSE(person.Sees(text)) << text;
+    }
+    bench.component().window->input.close_requested = true;
+    bench.RunFor(25ms);
+    EXPECT_TRUE(bench.stop().stop_requested()) << "there is no dive to end first";
 }
 
 }  // namespace

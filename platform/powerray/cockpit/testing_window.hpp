@@ -20,6 +20,8 @@
 
 namespace xiaobots::powerray::testing {
 
+inline constexpr ImVec2 kSmallestWindow = {790.0F, 525.0F};
+
 /// A window without a screen, in the smallest size that the real one can have.
 class PretendWindow final : public Window {
 public:
@@ -32,12 +34,12 @@ public:
     Input BeginFrame(Time now) override {
         ImGui_ImplNull_NewFrame();
         ImGuiIO& io = ImGui::GetIO();
-        io.DisplaySize = {790.0F, 525.0F};
+        io.DisplaySize = size;
         io.DeltaTime = std::max(0.001F, std::chrono::duration<float>(now - last_frame_).count());
         last_frame_ = now;
         transcript_.clear();
         ImGui::NewFrame();
-        return input;
+        return std::exchange(input, {.focused = input.focused});
     }
 
     void EndFrame() override {
@@ -54,7 +56,8 @@ public:
     const ui::Transcript& shown() const { return transcript_; }
     const std::string& title() const { return title_; }
 
-    Input input;  // What the next frame reports.
+    Input input;  // What the next frame reports. The focus stays as it is after that.
+    ImVec2 size = kSmallestWindow;
     std::uint64_t picture_id = 0;
 
 private:
@@ -74,6 +77,17 @@ public:
     /// True if a text on the screen starts with `text`.
     bool Sees(std::string_view text) const {
         return std::ranges::any_of(window_.shown(), [&](const auto& shown) { return shown.text.starts_with(text); });
+    }
+
+    /// Everything on the screen that is chosen, pressed or switched on.
+    std::vector<std::string> Lit() const {
+        std::vector<std::string> texts;
+        for (const ui::Shown& shown : window_.shown()) {
+            if (shown.lit) {
+                texts.push_back(shown.text);
+            }
+        }
+        return texts;
     }
 
     /// Everything on the screen, to explain a failure.
@@ -107,6 +121,8 @@ public:
         HoldMouse();
         next_frame_();
         ReleaseMouse();
+        next_frame_();
+        next_frame_();  // A dialog that this opens is only measured in its first frame.
         next_frame_();
     }
 
@@ -145,8 +161,8 @@ inline std::u32string Characters(std::string_view text) {
     return characters;
 }
 
-/// What a person could not read in the last frame: texts that are cut off at the side or lie
-/// on top of each other, and characters that no font has.
+/// What a person could not read in the last frame: texts that are cut off at the side, are too
+/// wide for their button or lie on top of each other, and characters that the font lacks.
 inline std::vector<std::string> UnreadableTexts(const PretendWindow& window) {
     static std::set<char32_t> known;  // Looking them up again in every frame would be slow.
     std::vector<std::string> problems;
@@ -154,6 +170,9 @@ inline std::vector<std::string> UnreadableTexts(const PretendWindow& window) {
     for (auto text = shown.begin(); text != shown.end(); ++text) {
         if (!text->whole_line()) {
             problems.push_back(std::format("'{}' is cut off", text->text));
+        }
+        if (!text->fits) {
+            problems.push_back(std::format("'{}' does not fit into its button", text->text));
         }
         for (auto other = std::next(text); other != shown.end(); ++other) {
             const ImVec2 overlap = ImVec2(std::min(text->max.x, other->max.x), std::min(text->max.y, other->max.y)) -
@@ -166,10 +185,8 @@ inline std::vector<std::string> UnreadableTexts(const PretendWindow& window) {
             if (character == U'\n' || !known.insert(character).second) {
                 continue;
             }
-            if (!std::ranges::all_of(ImGui::GetIO().Fonts->Fonts, [&](ImFont* font) {
-                    return font->IsGlyphInFont(static_cast<ImWchar>(character));
-                })) {
-                problems.push_back(std::format("a font lacks a character of '{}'", text->text));
+            if (!ImGui::GetIO().Fonts->Fonts[0]->IsGlyphInFont(static_cast<ImWchar>(character))) {
+                problems.push_back(std::format("the font lacks a character of '{}'", text->text));
             }
         }
     }

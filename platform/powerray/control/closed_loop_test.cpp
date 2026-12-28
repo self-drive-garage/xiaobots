@@ -36,7 +36,7 @@ constexpr const char* kDag = R"({
     "nodes": {
         "rover": {"type": "SimulatedRover", "lane": "rover"},
         "telemetry": {"type": "Telemetry", "lane": "rover", "inputs": {"stream": "rover.stream"}},
-        "heading": {"type": "Heading", "lane": "policy", "inputs": {"imu": "telemetry.imu"}},
+        "heading": {"type": "Heading", "lane": "policy", "inputs": {"attitude": "telemetry.attitude"}},
         "policy": {
             "type": "HeadingHoldPolicy", "lane": "policy",
             "inputs": {"heading": "heading.estimate"}, "feedback": {"helm": "helm.state"}
@@ -54,11 +54,11 @@ constexpr const char* kDag = R"({
 })";
 
 /// The largest distance from the heading at 4 s, while a current pushes the rover around.
-float LargestDrift(bool hold_heading) {
+float LargestDrift(SpeedGear gear, bool hold_heading) {
     ScriptedOperator::Script script = {
-        {3s, HelmCommand(RequestMotors{.generation = 1, .locked = false})},
-        {3500ms, HelmCommand(EnablePilot{.generation = 1})},
-        {3500ms, ScriptedOperator::HoldControls{}},
+        {0s, HelmCommand(SetSpeedGear{gear})},
+        {0s, ScriptedOperator::HoldControls{}},
+        {3s, HelmCommand(StartDive{.generation = 1})},
     };
     if (hold_heading) {
         script.push_back({4s, HelmCommand(SetAssist{.generation = 1, .on = true})});
@@ -88,16 +88,19 @@ float LargestDrift(bool hold_heading) {
         if (at >= 4s) {
             EXPECT_TRUE(heading->valid) << at.count();
             start = start.value_or(heading->yaw_deg);
-            largest = std::max(largest, std::abs(heading->yaw_deg - *start));
+            largest = std::max(largest, std::abs(std::remainder(heading->yaw_deg - *start, 360.0F)));
         }
     }
-    EXPECT_GT(headings.size(), 500u);
+    EXPECT_GT(headings.size(), 280u);
     return largest;
 }
 
-TEST(ClosedLoopTest, HoldingTheHeadingResistsACurrent) {
-    EXPECT_GT(LargestDrift(/*hold_heading=*/false), 20.0F);
-    EXPECT_LT(LargestDrift(/*hold_heading=*/true), 4.0F);
+TEST(ClosedLoopTest, HoldingTheHeadingResistsACurrentInEveryGear) {
+    for (const SpeedGear gear : kSpeedGears) {
+        EXPECT_GT(LargestDrift(gear, /*hold_heading=*/false), 20.0F) << Name(gear);
+        // It pushes back only as far as it is off, so the slow gear ends up a few degrees off.
+        EXPECT_LT(LargestDrift(gear, /*hold_heading=*/true), 7.0F) << Name(gear);
+    }
 }
 
 }  // namespace

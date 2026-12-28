@@ -15,7 +15,8 @@ namespace xiaobots::powerray {
 /// or when it pushes hard for three seconds without getting closer.
 class HeadingHold {
 public:
-    /// Without a usable heading the old target is dropped.
+    /// Without a usable heading it does not turn. It remembers its target for two seconds,
+    /// because the rover's reports sometimes come late.
     void Update(const std::optional<HeadingEstimate>& heading, Time now, int limit_percent);
 
     std::int16_t turn() const { return turn_; }  // thousandths of full stick, positive to the right
@@ -24,6 +25,7 @@ public:
 
 private:
     std::optional<HeadingEstimate> target_;
+    std::optional<Time> lost_since_;  // no usable heading
     std::optional<Time> at_limit_since_;
     std::optional<std::pair<Time, float>> best_error_;  // while pushing hard
     std::optional<float> error_;

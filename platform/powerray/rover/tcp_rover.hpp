@@ -12,7 +12,8 @@
 
 namespace xiaobots::powerray {
 
-/// The real rover. It connects over the rover's Wi-Fi and connects again after every loss.
+/// The real rover. It connects over the rover's Wi-Fi, and connects again after every loss and
+/// after a long silence.
 ///
 /// Settings: "address" and "interface" (see ResolveInterface).
 class TcpRover final : public runtime::Component {
@@ -41,6 +42,7 @@ private:
 
     Time next_attempt_{};
     Time deadline_{};
+    Time last_heard_{};
     system::FileDescriptor connecting_;
     std::shared_ptr<Link> link_;
     std::uint64_t connections_ = 0;

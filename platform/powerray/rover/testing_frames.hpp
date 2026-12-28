@@ -1,6 +1,5 @@
 #pragma once
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -9,6 +8,7 @@
 
 #include "platform/powerray/messages/little_endian.hpp"
 #include "platform/powerray/messages/rover.hpp"
+#include "platform/powerray/rover/board_messages.hpp"
 #include "platform/powerray/rover/mavlink.hpp"
 
 // Rover messages for tests.
@@ -28,16 +28,30 @@ inline Bytes BoardFrame(mavlink::Id id, const Bytes& payload, mavlink::Sender se
                         std::uint8_t sequence = 0) {
     return mavlink::Encode({.sequence = sequence, .sender = sender, .id = id, .payload = payload});
 }
-
-inline Bytes StatusText(std::string_view text, mavlink::Sender sender = mavlink::kBoard) {
-    Bytes payload(51);
-    payload[0] = 2;
-    std::ranges::copy(text, payload.begin() + 1);
-    return BoardFrame(mavlink::Id::StatusText, payload, sender);
+inline Bytes BoardFrame(const mavlink::board::Message& message, mavlink::Sender sender = mavlink::kBoard) {
+    return BoardFrame(message.id, message.payload, sender);
 }
 
-inline Bytes Heartbeat(bool depth_hold = false, mavlink::Sender sender = mavlink::kBoard) {
-    return BoardFrame(mavlink::Id::Heartbeat, {0, 0, 0, 0, 12, 3, static_cast<std::uint8_t>(depth_hold), 3, 3}, sender);
+inline Bytes StatusText(std::string_view text, mavlink::Sender sender = mavlink::kBoard) {
+    return BoardFrame(mavlink::board::Text(2, text), sender);
+}
+
+inline Bytes Heartbeat(SpeedGear gear = SpeedGear::kLow, mavlink::Sender sender = mavlink::kBoard) {
+    return BoardFrame(mavlink::board::Heartbeat(gear), sender);
+}
+
+/// What the board repeats five times a second: whether its motors are unlocked, and the lights.
+inline Bytes PvStatus(bool unlocked, std::uint8_t light_percent = 0, mavlink::Sender sender = mavlink::kBoard) {
+    return BoardFrame(mavlink::board::Status(unlocked, light_percent), sender);
+}
+
+inline Bytes DepthReport(float depth_m, bool feels_water = true, mavlink::Sender sender = mavlink::kBoard) {
+    return BoardFrame(mavlink::board::DepthReport(depth_m, feels_water), sender);
+}
+
+inline Bytes AttitudeReport(const Attitude& attitude, std::uint32_t source_ms = 0,
+                            mavlink::Sender sender = mavlink::kBoard) {
+    return BoardFrame(mavlink::board::AttitudeReport(attitude, source_ms), sender);
 }
 
 /// A stick message. The axes are x, y, z and r.
@@ -60,14 +74,11 @@ inline Bytes MotorCommand(std::uint16_t command, mavlink::Sender sender = mavlin
 
 /// A level, resting rover that turns with the given gyro reading.
 inline Bytes Imu(std::uint64_t source_us, float yaw_rate_rad_s = 0.0F, std::uint16_t fields = 0x1ff) {
-    Bytes payload;
-    AppendLittleEndian(payload, source_us);
-    for (const float value :
-         {0.0F, 0.0F, -9.81F, 0.0F, 0.0F, yaw_rate_rad_s, 0.25F, 0.0F, -0.35F, 1000.0F, 0.0F, 0.0F, 24.0F}) {
-        AppendLittleEndian(payload, value);
-    }
-    AppendLittleEndian(payload, fields);
-    return BoardFrame(mavlink::Id::HighresImu, payload);
+    return BoardFrame(mavlink::board::Imu({.source_us = source_us,
+                                           .fields_updated = fields,
+                                           .acceleration = {0.0F, 0.0F, -9.81F},
+                                           .angular_velocity = {0.0F, 0.0F, yaw_rate_rad_s},
+                                           .magnetic_field = {0.25F, 0.0F, -0.35F}}));
 }
 
 /// Changes one byte, so that the checksum no longer fits.

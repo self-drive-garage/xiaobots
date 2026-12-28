@@ -97,6 +97,30 @@ TEST_F(TcpRoverTest, AFailedWriteEndsTheConnectionForTheReaderToo) {
     EXPECT_EQ(Next<RoverConnected>()->connection, 2u);
 }
 
+// Without power it cannot say goodbye.
+TEST_F(TcpRoverTest, GivesUpARoverThatIsSilentForTenSeconds) {
+    runtime::ManualClock manual{1s};
+    runtime::PortTable other_ports;
+    runtime::Setup other{other_ports, settings, manual, {}, dag};
+    rover.emplace(other);
+    other_ports.FindOutput("stream")->Connect(stream);
+    const auto next = [&](Time later) {
+        manual.Advance(later);
+        rover->Step(manual.Now());
+        const auto message = stream.Pop();
+        return message ? message->what : decltype(message->what)(RoverLost{"nothing happened"});
+    };
+    ASSERT_EQ(std::get<RoverConnected>(next(0s)).connection, 1u);
+    system::FileDescriptor socket = Accept();
+    system::SendAll(socket, Bytes{1});
+    ASSERT_TRUE(std::holds_alternative<RoverBytes>(next(9s)));
+    EXPECT_EQ(std::get<RoverLost>(next(9s)).reason, "nothing happened");
+    EXPECT_EQ(std::get<RoverLost>(next(1s)).reason, "The rover has been silent for too long");
+    std::array<std::uint8_t, 10> buffer{};
+    EXPECT_EQ(system::Receive(socket, buffer), 0u) << "the rover hears that the old connection is over";
+    EXPECT_EQ(std::get<RoverConnected>(next(1s)).connection, 2u);
+}
+
 TEST_F(TcpRoverTest, KeepsTryingWhenTheNetworkAdapterIsMissing) {
     runtime::Settings wrong("rover", {{"interface", "no-such-wifi"}});
     runtime::PortTable other_ports;

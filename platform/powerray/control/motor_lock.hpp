@@ -3,91 +3,63 @@
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <variant>
 
 #include "platform/powerray/messages/control.hpp"
 #include "platform/powerray/messages/rover.hpp"
 
 namespace xiaobots::powerray {
 
-/// Knows whether the motors may be used, and handles requests to lock and unlock them.
+/// Handles requests to lock and unlock the rover's motors.
 ///
-/// Sending an unlock proves nothing. Steering needs one of two things that happen after it:
-///  - the rover reports "ARM BOOT", or
-///  - the rover keeps echoing our own centered sticks for two seconds. Some firmware never
-///    reports an unlock, and the community ROS 2 driver relies on the same echoes.
-/// Any report that ends steering, such as "OUT OF WATER", cancels both.
+/// Sending a request proves nothing. The rover says five times a second whether its motors
+/// are unlocked, so a request has worked when that report says so.
+///
+/// An unlock without an answer may still be on its way. A lock is sent after it, so that the
+/// motors cannot start when nobody expects it any more.
 class MotorLock {
 public:
-    /// What the laptop did itself, as proof that echoes answer our own messages.
-    struct OwnSticks {
-        struct Span {
-            Time first{};
-            Time last{};
-        };
-        std::optional<std::uint64_t> session;  // the pilot session, while it is alive
-        std::optional<Span> centered;          // centered sticks were sent without a break
+    /// A request that did not work.
+    struct Failure {
+        bool locked = false;  // what was asked for
+        std::string reason;   // in words for the operator
     };
 
-    /// Call this before anything else whenever time has passed.
-    void Update(const RoverState& rover, Time now, const OwnSticks& own);
-    MotorView View(const RoverState& rover, Time now) const;
+    /// A lock may replace an unlock that is still waiting.
+    void Request(bool locked, std::uint64_t generation, Time now) {
+        waiting_ = {.locked = locked, .generation = generation, .queued = now, .sent = std::nullopt};
+    }
+    /// A lock that the rover has not confirmed yet is sent again over a new connection. An unlock
+    /// is not: the motors must never start by surprise.
+    void Reconnected(Time now) {
+        if (waiting_ && waiting_->locked) {
+            Request(true, waiting_->generation, now);
+        }
+    }
+    /// Compares the request with the rover's reports. Returns a failure once.
+    std::optional<Failure> Update(const RoverState& rover, Time now);
+    /// The request that has to be sent now, if any. Each one is handed out only once.
+    std::optional<bool> TakeRequest(Time now);
 
-    /// Only when the view allows it. A lock may replace an unlock that is still waiting.
-    void Request(bool locked, Time now);
-    /// The request that has to be sent now, if any. Every request is handed out once. It is
-    /// never sent again, not even when sending it failed.
-    std::optional<bool> TakeRequest(const RoverState& rover, Time now, const OwnSticks& own);
-    /// The request was sent completely.
-    void Written(Time now);
+    MotorRequest pending() const;
+    /// The rover said last that its motors are on, or an unlock was sent that it has not answered.
+    bool may_be_on() const { return may_be_on_; }
 
 private:
-    struct PendingRequest {
+    struct Waiting {
         bool locked = false;
+        std::uint64_t generation = 0;
         Time queued{};
         std::optional<Time> sent;
     };
 
-    // How far the echoes have proved an unlock.
-    struct NoProof {};
-    struct Waiting {
-        std::optional<std::uint64_t> session;
-    };
-    struct Proved {
-        std::uint64_t session = 0;
-    };
-    struct SentCommand {
-        bool locked = false;
-        Time at{};
-        std::uint64_t stop_events = 0;  // counted before it was sent
-        std::optional<Time> written;
-        std::variant<NoProof, Waiting, Proved> echoes;
-    };
+    /// The rover said no to this unlock.
+    static bool Refused(const Waiting& waiting, const RoverState& rover);
+    /// Why waiting any longer makes no sense, or empty.
+    static std::string WhyNot(const Waiting& waiting, const RoverState& rover, Time now);
 
-    struct Rejected {
-        std::string reason;
-    };
-    struct Interrupted {};
-    struct TimedOut {
-        bool locked = false;
-        bool sent = false;
-    };
-    struct Notice {
-        Time at{};
-        std::variant<Rejected, Interrupted, TimedOut> what;
-    };
-
-    void UpdateEchoes(const RoverState& rover, Time now, const OwnSticks& own);
-    void UpdateRequest(const RoverState& rover, Time now);
-    void EndRequest(Time now, decltype(Notice::what) why);
-    bool ProvedByEchoes() const;
-    std::optional<bool> ReportedLock(const RoverState& rover, bool online) const;
-    void Describe(const RoverState& rover, Time now, bool online, MotorView& view) const;
-
-    std::uint64_t generation_ = 0;
-    std::optional<PendingRequest> request_;
-    std::optional<SentCommand> sent_;
-    std::optional<Notice> notice_;
+    std::optional<Waiting> waiting_;
+    std::optional<Time> last_report_;
+    bool may_be_on_ = false;
 };
 
 }  // namespace xiaobots::powerray

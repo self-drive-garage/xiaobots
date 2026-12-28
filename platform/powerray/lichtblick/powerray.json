@@ -11,19 +11,31 @@
       "isSynced": true,
       "paths": [
         {
-          "value": "/helm.motors",
+          "value": "/rover/status.motors",
           "label": "Motors",
           "enabled": true,
           "timestampMethod": "receiveTime"
         },
         {
-          "value": "/helm.pilot_enabled",
-          "label": "Pilot",
+          "value": "/helm.steering",
+          "label": "Laptop has the sticks",
           "enabled": true,
           "timestampMethod": "receiveTime"
         },
         {
-          "value": "/helm.policy_enabled",
+          "value": "/helm.paused",
+          "label": "Paused",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/rover/mode.speed_gear",
+          "label": "Speed gear",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/helm.policy_on",
           "label": "Policy",
           "enabled": true,
           "timestampMethod": "receiveTime"
@@ -61,7 +73,7 @@
               "direction": "column",
               "splitPercentage": 50,
               "first": "Plot!heading",
-              "second": "Plot!turning"
+              "second": "Plot!attitude"
             }
           }
         },
@@ -74,8 +86,8 @@
             "second": {
               "direction": "column",
               "splitPercentage": 50,
-              "first": "Plot!pressure",
-              "second": "Plot!acceleration"
+              "first": "Plot!depth",
+              "second": "Plot!battery"
             }
           }
         }
@@ -143,20 +155,14 @@
       "lichtblickPanelTitle": "Heading, in degrees",
       "paths": [
         {
-          "value": "/heading.yaw_deg",
-          "label": "app's estimate",
+          "value": "/rover/attitude.yaw_deg",
+          "label": "rover",
           "enabled": true,
           "timestampMethod": "receiveTime"
         },
         {
           "value": "/policy.error_deg",
           "label": "policy's error",
-          "enabled": true,
-          "timestampMethod": "receiveTime"
-        },
-        {
-          "value": "/rover/attitude.yaw_deg",
-          "label": "rover's own",
           "enabled": true,
           "timestampMethod": "receiveTime"
         }
@@ -170,24 +176,18 @@
       "showYAxisLabels": true,
       "sidebarDimension": 180
     },
-    "Plot!turning": {
-      "lichtblickPanelTitle": "Turning, in rad/s",
+    "Plot!attitude": {
+      "lichtblickPanelTitle": "Tilt, in degrees",
       "paths": [
         {
-          "value": "/rover/imu.angular_velocity_rad_s.x",
-          "label": "x",
+          "value": "/rover/attitude.pitch_deg",
+          "label": "nose up",
           "enabled": true,
           "timestampMethod": "receiveTime"
         },
         {
-          "value": "/rover/imu.angular_velocity_rad_s.y",
-          "label": "y",
-          "enabled": true,
-          "timestampMethod": "receiveTime"
-        },
-        {
-          "value": "/rover/imu.angular_velocity_rad_s.z",
-          "label": "z",
+          "value": "/rover/attitude.roll_deg",
+          "label": "right side down",
           "enabled": true,
           "timestampMethod": "receiveTime"
         }
@@ -205,20 +205,20 @@
       "lichtblickPanelTitle": "Motors, in rpm",
       "paths": [
         {
-          "value": "/rover/motor_0.rpm",
-          "label": "motor 0",
+          "value": "/rover/motor/left.rpm",
+          "label": "left",
           "enabled": true,
           "timestampMethod": "receiveTime"
         },
         {
-          "value": "/rover/motor_1.rpm",
-          "label": "motor 1",
+          "value": "/rover/motor/right.rpm",
+          "label": "right",
           "enabled": true,
           "timestampMethod": "receiveTime"
         },
         {
-          "value": "/rover/motor_2.rpm",
-          "label": "motor 2",
+          "value": "/rover/motor/vertical.rpm",
+          "label": "vertical",
           "enabled": true,
           "timestampMethod": "receiveTime"
         }
@@ -232,12 +232,12 @@
       "showYAxisLabels": true,
       "sidebarDimension": 180
     },
-    "Plot!pressure": {
-      "lichtblickPanelTitle": "Water pressure, in kPa, unverified",
+    "Plot!depth": {
+      "lichtblickPanelTitle": "Depth, in meters",
       "paths": [
         {
-          "value": "/rover/pressure.absolute_pressure_kpa_candidate",
-          "label": "pressure",
+          "value": "/rover/depth.depth_m",
+          "label": "depth",
           "enabled": true,
           "timestampMethod": "receiveTime"
         }
@@ -251,24 +251,18 @@
       "showYAxisLabels": true,
       "sidebarDimension": 180
     },
-    "Plot!acceleration": {
-      "lichtblickPanelTitle": "Acceleration, in m/s²",
+    "Plot!battery": {
+      "lichtblickPanelTitle": "Battery",
       "paths": [
         {
-          "value": "/rover/imu.acceleration_m_s2.x",
-          "label": "x",
+          "value": "/rover/battery.percent",
+          "label": "charge, in %",
           "enabled": true,
           "timestampMethod": "receiveTime"
         },
         {
-          "value": "/rover/imu.acceleration_m_s2.y",
-          "label": "y",
-          "enabled": true,
-          "timestampMethod": "receiveTime"
-        },
-        {
-          "value": "/rover/imu.acceleration_m_s2.z",
-          "label": "z",
+          "value": "/rover/battery.amps",
+          "label": "current, in A",
           "enabled": true,
           "timestampMethod": "receiveTime"
         }

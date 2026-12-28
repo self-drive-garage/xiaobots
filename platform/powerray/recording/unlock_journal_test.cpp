@@ -75,6 +75,17 @@ TEST_F(UnlockJournalTest, FollowsTheChosenFolderFromTheNextAttempt) {
     EXPECT_EQ(Column<std::string>(Read(root / "two"), "event"), (Names{"journal_opened", "unlock_intent"}));
 }
 
+TEST_F(UnlockJournalTest, TellsHowAnAttemptEnded) {
+    Log(MotorRequested{.locked = false});
+    Log(MotorWritten{.locked = false});
+    Log(BoardStatus{.text = "NOT INTO WATER"});
+    Log(MotorRequestFailed{.locked = false, .reason = "not in the water"});
+    Log(PilotReleased{.reason = "not_unlocked"});
+    EXPECT_EQ(Column<std::string>(Read(root / "one"), "event"),
+              (Names{"journal_opened", "motor_requested", "motor_written", "board_status", "motor_request_failed",
+                     "pilot_released"}));
+}
+
 TEST_F(UnlockJournalTest, KeepsTheLast32RowsFromBeforeTheFirstAttempt) {
     for (int i = 0; i < 40; ++i) {
         Log(BoardStatus{.severity = i});

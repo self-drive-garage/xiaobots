@@ -1,7 +1,7 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
-# Small wrappers around macOS and Linux: files, other programs, and network connections.
+# Small wrappers around macOS and Linux: files, other programs, network connections, and sleep.
 package(default_visibility = ["//visibility:public"])
 
 cc_library(
@@ -21,6 +21,19 @@ cc_library(
     srcs = ["output_file.cpp"],
     hdrs = ["output_file.hpp"],
     deps = [":file_descriptor"],
+)
+
+cc_library(
+    name = "stay_awake",
+    srcs = ["stay_awake.cpp"],
+    hdrs = ["stay_awake.hpp"],
+    linkopts = select({
+        "@platforms//os:macos": [
+            "-framework CoreFoundation",
+            "-framework IOKit",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 cc_library(
@@ -62,6 +75,19 @@ cc_test(
     deps = [
         ":output_file",
         "//robotics/system/testing:files",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "stay_awake_test",
+    size = "small",
+    srcs = ["stay_awake_test.cpp"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":stay_awake",
+        ":subprocess",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
     ],

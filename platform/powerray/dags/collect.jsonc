@@ -59,6 +59,14 @@
                 "commands": "cockpit.commands",
                 "rover": "telemetry.state",
                 "writer": "rover.writer"
+            },
+            // How the app starts. Both can be changed in the window at any time.
+            "config": {
+                // The rover's speed gear: "low" (1 knot), "medium" (2) or "high" (4). Without
+                // this command the rover stays in the low one.
+                "gear": "medium",
+                // How far a key moves the stick, in percent: 25, 50, 75 or 100.
+                "strength": 75
             }
         },
 

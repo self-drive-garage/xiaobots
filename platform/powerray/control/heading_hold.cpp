@@ -10,6 +10,7 @@ namespace {
 using namespace std::chrono_literals;
 
 constexpr Time kStepPeriod = 10ms;
+constexpr Time kLongestGap = 2s;
 constexpr Time kLongestStruggle = 3s;
 
 // The controller works in degrees and in thousandths of full stick travel.
@@ -21,20 +22,19 @@ constexpr float kGiveUpError = 30.0F;
 constexpr int kSmallestTurn = 15;
 constexpr int kHardTurn = 150;
 
+/// How far to the right of the target the rover is, by the shorter way around.
+float ErrorDeg(const HeadingEstimate& heading, const HeadingEstimate& target) {
+    return std::remainder(heading.yaw_deg - target.yaw_deg, 360.0F);
+}
+
 const char* StatusOf(const HeadingHold& hold, const HeadingEstimate* heading, bool usable) {
     if (hold.gave_up()) {
-        return "Limit · reset";
-    }
-    if (heading == nullptr || !heading->calibrated) {
-        return "Keep still 2 s";
+        return "Gave up. Switch it off and on again";
     }
     if (!usable) {
-        return "Check IMU / tilt";
+        return heading != nullptr && !heading->valid ? "The rover is tilted too far" : "No heading from the rover";
     }
-    if (!hold.error_deg()) {
-        return "Acquiring";
-    }
-    return hold.turn() < 0 ? "Turning left" : hold.turn() > 0 ? "Turning right" : "Holding";
+    return hold.turn() < 0 ? "Turning left" : hold.turn() > 0 ? "Turning right" : "On course";
 }
 
 }  // namespace
@@ -44,9 +44,14 @@ void HeadingHold::Update(const std::optional<HeadingEstimate>& heading, Time now
         return;
     }
     if (!heading) {
+        const Time lost_since = lost_since_.value_or(now);
+        const auto target = now - lost_since < kLongestGap ? target_ : std::nullopt;
         *this = {};
+        lost_since_ = lost_since;
+        target_ = target;
         return;
     }
+    lost_since_.reset();
     if (!target_ || target_->epoch != heading->epoch) {
         *this = {};
         target_ = heading;
@@ -58,7 +63,7 @@ void HeadingHold::Update(const std::optional<HeadingEstimate>& heading, Time now
     if (heading->at <= target_->at) {
         return;
     }
-    const float error = heading->yaw_deg - target_->yaw_deg;
+    const float error = ErrorDeg(*heading, *target_);
     const float distance = std::abs(error);
     error_ = error;
 

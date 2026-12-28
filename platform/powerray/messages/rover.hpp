@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -76,16 +77,30 @@ struct RoverWriter {
 
 // ---- What the rover reports -----------------------------------------------------------
 
-/// One stick message, in the rover's own axes: x rises, y turns right, z moves forward and
-/// r is unused. Full travel is 1000.
+/// The rover's speed gears, with its own numbers. The maker gives 1, 2 and 4 knots for them.
+/// The same stick position moves the rover at a different speed in each gear.
+enum class SpeedGear : std::uint8_t { kLow = 0, kMedium = 1, kHigh = 2 };
+inline constexpr std::array kSpeedGears = {SpeedGear::kLow, SpeedGear::kMedium, SpeedGear::kHigh};
+
+/// "low", "medium" or "high", as in recordings and DAG files.
+std::string_view Name(SpeedGear gear);
+std::optional<SpeedGear> SpeedGearFromName(std::string_view name);
+
+/// What the sticks ask for, in thousandths of their full travel. Positive is forward, turning
+/// right and rising.
+struct Motion {
+    std::int16_t forward = 0;
+    std::int16_t right = 0;
+    std::int16_t up = 0;
+
+    bool operator==(const Motion&) const = default;
+};
+
+/// Sticks that were sent to the rover, or that it says it has received.
 struct StickReport {
     Time at{};
-    std::array<std::int16_t, 4> axes{};
-    std::uint16_t buttons = 0;
+    Motion motion;
 
-    static StickReport FromPayload(std::span<const std::uint8_t> payload, Time at);
-    bool directional() const { return axes != std::array<std::int16_t, 4>{}; }
-    bool centered() const { return !directional() && buttons == 0; }
     bool operator==(const StickReport&) const = default;
 };
 
@@ -109,22 +124,59 @@ struct ImuReadout {
     std::uint64_t source_gaps = 0;
 };
 
+/// How the rover lies in the water, as its own board works it out.
+struct Attitude {
+    float roll_rad = 0.0F;        // positive with the right side down
+    float pitch_rad = 0.0F;       // positive with the nose up
+    float yaw_rad = 0.0F;         // positive to the right; not checked against a compass
+    float yaw_rate_rad_s = 0.0F;  // positive to the right
+
+    bool operator==(const Attitude&) const = default;
+};
+
+struct Battery {
+    std::optional<double> volts;
+    std::optional<double> amps;  // of the whole rover
+    std::optional<int> percent;
+
+    bool operator==(const Battery&) const = default;
+};
+
+/// The motors in the order of the board's own numbers. In a right turn it runs the first one
+/// faster than the second.
+inline constexpr std::array<std::string_view, 3> kMotorNames = {"left", "right", "vertical"};
+
+struct MotorReadout {
+    std::uint16_t rpm = 0;  // of the propeller, without its direction
+    /// Probably amperes: whole numbers whose sum is more than what the battery gives.
+    std::optional<float> amps_candidate;
+
+    bool operator==(const MotorReadout&) const = default;
+};
+
 /// What the rover's control board has reported. Forgotten when the connection ends or goes
 /// quiet, so nothing old can be mistaken for the current state.
 struct BoardReports {
     std::optional<Time> heartbeat;
     std::optional<Time> any_message;
     std::optional<bool> depth_hold;
+    std::optional<Report<SpeedGear>> speed_gear;
+    /// The real state of the motors. The board repeats it five times a second.
+    std::optional<Report<bool>> motors_unlocked;
     std::optional<Report<int>> light_percent;
-    std::optional<Report<float>> roll_rad;
-    std::array<std::optional<Report<std::uint16_t>>, 3> motor_rpm;
-    std::optional<StickReport> stick_echo;
-    std::optional<StickReport> last_directional_echo;
-    std::optional<Time> echo_centered_since;
-    std::optional<Report<bool>> locked;
+    std::optional<Report<Attitude>> attitude;
+    std::optional<Report<float>> depth_m;  // a few centimeters off at the surface
     std::optional<Report<bool>> in_water;
-    std::optional<Report<std::string>> rejection;
-    std::optional<Time> motor_stop;
+    std::optional<Report<Battery>> battery;
+    std::array<std::optional<Report<MotorReadout>>, kMotorNames.size()> motors;
+    std::optional<StickReport> stick_echo;
+    /// The board said that it gets no more sticks, or that it gets them again. It centers
+    /// them itself meanwhile; the motors stay unlocked.
+    std::optional<Report<bool>> sticks_lost;
+    /// Why it refused to unlock its motors.
+    std::optional<Report<std::string>> refusal;
+    /// The newest text that the board itself calls a warning, or worse.
+    std::optional<Report<std::string>> warning;
 };
 
 struct RoverState {
@@ -134,9 +186,6 @@ struct RoverState {
     /// Goes up with every new connection and every time telemetry went stale. A command
     /// made for an older generation is refused.
     std::uint64_t generation = 0;
-    /// Counts every report that ends steering, so that a stop is noticed even if the rover
-    /// reports an unlock again right after it.
-    std::uint64_t stop_events = 0;
     std::uint64_t bytes = 0;
     std::optional<Time> last_byte;
     std::map<std::uint8_t, std::uint64_t> message_counts;
@@ -146,6 +195,14 @@ struct RoverState {
 
 /// True while the rover's board is really talking to us.
 bool Online(const RoverState& rover, Time now);
+
+/// The rover's own attitude, for estimators and policies.
+struct AttitudeSample {
+    Time at{};
+    std::uint64_t generation = 0;
+    std::uint32_t source_ms = 0;  // since the rover was switched on
+    Attitude attitude;
+};
 
 /// One inertial measurement from the rover's board, for estimators and policies.
 struct ImuSample {
@@ -162,7 +219,8 @@ struct ImuSample {
 struct TelemetrySample {
     std::string type;
     nlohmann::json row;
-    std::optional<bool> motors_locked;          // the board reported a lock or an unlock
+    std::optional<bool> motors_unlocked;        // in the board's status
+    std::optional<SpeedGear> speed_gear;        // in the board's heartbeat
     std::optional<std::uint64_t> fresh_imu_us;  // the board's own time of six fresh axes
 };
 

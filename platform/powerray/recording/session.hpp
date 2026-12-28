@@ -85,6 +85,8 @@ private:
     };
 
     std::uint64_t ImuMessages() const;
+    /// What is missing, in words for the operator.
+    std::vector<std::string> Problems() const;
     std::vector<system::OutputFile*> OpenFiles();
     void SaveProgress(Time now);
     void SaveManifest();

@@ -1,9 +1,8 @@
 #include "platform/powerray/messages/rover.hpp"
 
+#include <algorithm>
 #include <chrono>
-#include <cstddef>
-
-#include "platform/powerray/messages/little_endian.hpp"
+#include <utility>
 
 namespace xiaobots::powerray {
 namespace {
@@ -16,13 +15,21 @@ constexpr Time kTrafficTimeout = 3s;
 
 }  // namespace
 
-StickReport StickReport::FromPayload(std::span<const std::uint8_t> payload, Time at) {
-    StickReport report{.at = at};
-    for (std::size_t axis = 0; axis < report.axes.size(); ++axis) {
-        report.axes[axis] = ReadLittleEndian<std::int16_t>(payload, 2 * axis);
+std::string_view Name(SpeedGear gear) {
+    switch (gear) {
+        case SpeedGear::kLow:
+            return "low";
+        case SpeedGear::kMedium:
+            return "medium";
+        case SpeedGear::kHigh:
+            return "high";
     }
-    report.buttons = ReadLittleEndian<std::uint16_t>(payload, 8);
-    return report;
+    std::unreachable();
+}
+
+std::optional<SpeedGear> SpeedGearFromName(std::string_view name) {
+    const auto found = std::ranges::find(kSpeedGears, name, [](SpeedGear gear) { return Name(gear); });
+    return found == kSpeedGears.end() ? std::nullopt : std::optional(*found);
 }
 
 bool Online(const RoverState& rover, Time now) {

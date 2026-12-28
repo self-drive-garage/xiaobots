@@ -71,7 +71,12 @@ public:
 
 private:
     void Do(const HelmCommand& command, Time) { commands_.Publish(command); }
-    void Do(const decltype(RecorderCommand::what)& command, Time now) { recording_.Publish({now, command}); }
+    void Do(decltype(RecorderCommand::what) command, Time now) {
+        if (auto* mark = std::get_if<AddMark>(&command)) {
+            mark->dive_start = recorder_.Get()->active.value().start;  // the dive on the screen
+        }
+        recording_.Publish({now, std::move(command)});
+    }
     void Do(const UnlockIntent& intent, Time now) { events_.Publish({now, intent}); }
     void Do(const HoldControls& axes, Time) { held_ = axes; }
     void Do(const EndRun&, Time) { stop_.request_stop(); }

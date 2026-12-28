@@ -68,9 +68,9 @@ void UnlockJournal::Step(Time) {
 }
 
 void UnlockJournal::Handle(const Event& event) {
-    if (!IsOneOf<MotorRequestRejected, MotorRequested, MotorWritten, MotorStateChanged, BoardMotorStatus, BoardStatus,
-                 TelemetryConnected, TelemetryStale, TelemetryConnectionError, ControlTransportError, RecordingPath,
-                 UnlockIntent>(event)) {
+    if (!IsOneOf<UnlockIntent, MotorRequested, MotorRequestRejected, MotorWritten, MotorRequestFailed, PilotReleased,
+                 BoardMotorStatus, BoardStatus, TelemetryConnected, TelemetryStale, TelemetryConnectionError,
+                 ControlTransportError, RecordingPath>(event)) {
         return;
     }
     if (IsAttempt(event) && folder_ != chosen_folder_) {

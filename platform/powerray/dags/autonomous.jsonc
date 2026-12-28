@@ -10,7 +10,7 @@
         "heading": {
             "type": "Heading",
             "lane": "policy",
-            "inputs": {"imu": "telemetry.imu"}
+            "inputs": {"attitude": "telemetry.attitude"}
         },
         "policy": {
             "type": "HeadingHoldPolicy",

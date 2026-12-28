@@ -15,6 +15,11 @@ constexpr int kPicturesPerSecond = 25;
 constexpr Time kPicturePeriod = Time(1s) / kPicturesPerSecond;
 constexpr std::chrono::milliseconds kLongestWait = 10s;
 
+/// FFmpeg's moving test picture in the colors of the sea, so that the window looks as it
+/// does on a dive.
+constexpr const char* kPicture =
+    "-f lavfi -i testsrc2=size={}:rate={},format=gray,format=rgb24,lutrgb=r=4+val*0.1:g=45+val*0.22:b=85+val*0.3";
+
 /// Like a camera: no delay, and one key picture per second.
 constexpr const char* kCodec = "-c:v libx264 -preset ultrafast -tune zerolatency -g 25 -sc_threshold 0 -threads:v 1";
 
@@ -31,8 +36,7 @@ TestPatternCamera::TestPatternCamera(runtime::Setup& setup)
 void TestPatternCamera::Start(Time now) {
     info_.Publish({.simulated = true, .address = "test pattern", .transport = "generated", .interface = {}});
     status_.Publish({"Connecting"});
-    ffmpeg_.emplace(
-        CameraArguments(std::format("-f lavfi -i testsrc2=size={}:rate={}", size_, kPicturesPerSecond), kCodec));
+    ffmpeg_.emplace(CameraArguments(std::format(kPicture, size_, kPicturesPerSecond), kCodec));
     next_picture_ = now;
 }
 

@@ -64,7 +64,17 @@ register_toolchains("@llvm//toolchain:all")
 
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
-# The two fonts of the PowerRay app's window, from a package that a Rust library publishes.
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+# The font of the PowerRay app's window. It comes with Dear ImGui.
+http_file(
+    name = "roboto_medium",
+    downloaded_file_path = "Roboto-Medium.ttf",
+    sha256 = "8559132c89ad51d8a2ba5b171887a44a7ba93776e205f553573de228e64b45f8",
+    urls = ["https://raw.githubusercontent.com/ocornut/imgui/v1.93.1/misc/fonts/Roboto-Medium.ttf"],
+)
+
+# A font with characters that Roboto lacks, from a package that a Rust library publishes.
 http_archive(
     name = "powerray_fonts",
     build_file_content = 'exports_files(glob(["fonts/*.ttf"]))',

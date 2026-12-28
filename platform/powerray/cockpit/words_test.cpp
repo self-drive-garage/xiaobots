@@ -11,27 +11,24 @@ namespace {
 using namespace std::chrono_literals;
 
 TEST(WordsTest, DescribesSticks) {
-    EXPECT_EQ(Describe({}), "Neutral");
-    EXPECT_EQ(Describe({.axes = {0, 0, 250, 0}}), "Forward 25%");
-    EXPECT_EQ(Describe({.axes = {-1000, -125, -500, 0}}), "Reverse 50% + Turn left 12.5% + Dive 100%");
-    EXPECT_EQ(Describe({.axes = {0, 0, 1200, 7}, .buttons = 3}), "z 1200 + r 7 + Buttons 0x3");
-    EXPECT_EQ(DescribeMotion({.forward = 250, .right = 120}), "Forward 25% + Turn right 12%");
+    EXPECT_EQ(Describe({}), "Centered");
+    EXPECT_EQ(Describe({.forward = 250}), "Forward 25%");
+    EXPECT_EQ(Describe({.forward = -500, .right = -125, .up = -1000}), "Back 50% + Left 12.5% + Dive 100%");
+    EXPECT_EQ(Describe({.right = 7, .up = 750}), "Right 0.7% + Rise 75%");
 }
 
-TEST(WordsTest, DescribesSticksInTheRoversAxes) {
-    EXPECT_EQ(DescribeRaw({}), "Neutral");
-    EXPECT_EQ(DescribeRaw({.axes = {1, -2, 250, 0}}), "x=1 y=-2 z=250 r=0");
-    EXPECT_EQ(DescribeRaw({.buttons = 16}), "x=0 y=0 z=0 r=0 buttons=0x10");
+TEST(WordsTest, DescribesHowTheRoverLies) {
+    EXPECT_EQ(DescribeRoll({}), "0°");
+    EXPECT_EQ(DescribeRoll({.roll_rad = 0.2F}), "11° right");
+    EXPECT_EQ(DescribeRoll({.roll_rad = -1.5F}), "86° left");
+    EXPECT_EQ(DescribePitch({.pitch_rad = -0.5F}), "29° down");
+    EXPECT_EQ(DescribePitch({.pitch_rad = 0.5F}), "29° up");
 }
 
-TEST(WordsTest, ComparesOnlyRecentSticks) {
-    const StickReport sent{.at = 1s, .axes = {0, 0, 250, 0}};
-    const StickReport same{.at = 1200ms, .axes = {0, 0, 250, 0}};
-    const StickReport other{.at = 1200ms};
-    EXPECT_EQ(CompareSticks(sent, same, 1300ms), "Latest axes agree");
-    EXPECT_EQ(CompareSticks(sent, other, 1300ms), "Latest axes differ");
-    EXPECT_EQ(CompareSticks(sent, same, 1600ms), std::nullopt);
-    EXPECT_EQ(CompareSticks(std::nullopt, same, 1300ms), std::nullopt);
+TEST(WordsTest, KnowsThePolicyOfThisApp) {
+    EXPECT_EQ(DescribePolicy("heading_hold").name, "Hold heading");
+    EXPECT_EQ(DescribePolicy("reef_follower").name, "reef_follower");
+    EXPECT_NE(DescribePolicy("heading_hold").explanation, DescribePolicy("reef_follower").explanation);
 }
 
 TEST(WordsTest, ShowsTimes) {
@@ -39,6 +36,21 @@ TEST(WordsTest, ShowsTimes) {
     EXPECT_EQ(MinutesAndSeconds(125s + 900ms), "02:05");
     EXPECT_DOUBLE_EQ(SecondsSince(1s, 1500ms), 0.5);
     EXPECT_DOUBLE_EQ(SecondsSince(2s, 1s), 0.0);
+}
+
+TEST(WordsTest, SaysHowMuchRoomIsLeft) {
+    EXPECT_EQ(RoomFor(0), "about 0 minutes");
+    EXPECT_EQ(RoomFor(1'000'000'000), "about 18 minutes");
+    EXPECT_EQ(RoomFor(200'000'000'000), "about 61 hours");
+    EXPECT_TRUE(LowSpace(2'000'000'000));
+    EXPECT_FALSE(LowSpace(3'000'000'000));
+}
+
+TEST(WordsTest, OldReportsDoNotCount) {
+    const std::optional<Report<int>> report = Report<int>{7, 1s};
+    EXPECT_EQ(Current(report, 3900ms), 7);
+    EXPECT_EQ(Current(report, 4s), std::nullopt);
+    EXPECT_EQ(Current(std::optional<Report<int>>(), 1s), std::nullopt);
 }
 
 }  // namespace

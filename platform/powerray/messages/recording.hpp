@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <variant>
+#include <vector>
 
 #include "platform/powerray/messages/rover.hpp"
 
@@ -47,7 +48,7 @@ struct CoverageView {
     Time right{};
     std::uint64_t alerts = 0;
     std::string alert_detail;
-    std::string waiting;  // what is missing right now, or empty
+    std::string waiting;  // why no window is counted right now, or empty
     Time continuous{};    // how long all streams have been good together
 };
 
@@ -61,11 +62,14 @@ struct RecorderState {
     };
     struct Saved {
         std::filesystem::path directory;
-        std::string detail;         // the result in a few words
-        bool needs_review = false;  // something is missing, or no part can be used for training
+        Time duration{};
+        CoverageView coverage;
+        /// What is missing, in words for the operator. Empty when the recording is complete.
+        std::vector<std::string> problems;
     };
 
     std::filesystem::path folder;
+    std::optional<std::uint64_t> free_bytes;  // on the disk with that folder
     DiveNotes notes;
     std::optional<Active> active;
     std::optional<Saved> last;
