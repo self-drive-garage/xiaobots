@@ -35,10 +35,10 @@ std::string MinutesAndSeconds(Time duration) {
 PolicyText DescribePolicy(const std::string& policy) {
     if (policy == "heading_hold") {
         return {.name = "Hold heading",
-                .explanation = "Turns the rover back to where it looked when you let go of the keys. Any key takes "
-                               "over. It cannot stop the rover from drifting."};
+                .explanation = "Turns the rover back to where it looked when you let go of the controls. Touching one "
+                               "takes over. It cannot stop the rover from drifting."};
     }
-    return {.name = policy, .explanation = "Steers while you touch no key. Any key takes over."};
+    return {.name = policy, .explanation = "Steers while you touch no control. Touching one takes over."};
 }
 
 double SecondsSince(Time then, Time now) {
@@ -49,8 +49,8 @@ std::string Describe(const Motion& motion) {
     std::string text;
     const auto add = [&text](int travel, const char* positive, const char* negative) {
         if (travel != 0) {
-            text += std::format("{}{} {:g}%", text.empty() ? "" : " + ", travel > 0 ? positive : negative,
-                                std::abs(travel) / kThousandthsPerPercent);
+            const long percent = std::max(1L, std::lround(std::abs(travel) / kThousandthsPerPercent));
+            text += std::format("{}{} {}%", text.empty() ? "" : " + ", travel > 0 ? positive : negative, percent);
         }
     };
     add(motion.forward, "Forward", "Back");

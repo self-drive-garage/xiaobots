@@ -47,7 +47,12 @@
                 "journal": "journal.state",
                 "lichtblick": "lichtblick.state"
             },
-            "config": {"title": "Collector"}
+            "config": {
+                "title": "Collector",
+                // The stick of a controller that drives forward and back: "left", or "right" as on
+                // the rover's own handset. The other one makes it rise and dive, and both turn it.
+                "drive_stick": "left"
+            }
         },
 
         // ---- The only node that sends anything to the robot. It has its own lane, so that
@@ -65,7 +70,7 @@
                 // The rover's speed gear: "low" (1 knot), "medium" (2) or "high" (4). Without
                 // this command the rover stays in the low one.
                 "gear": "medium",
-                // How far a key moves the stick, in percent: 25, 50, 75 or 100.
+                // How far a key moves the rover's stick, in percent: 25, 50, 75 or 100.
                 "strength": 75
             }
         },

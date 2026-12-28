@@ -53,7 +53,7 @@ void DrawLine(Level level, const std::string& text) {
 }
 
 void DrawCheck(const Check& check) {
-    constexpr float kNames = 64.0F;
+    constexpr float kNames = 76.0F;
     const ImVec2 corner = ImGui::GetCursorScreenPos();
     DrawLine(check.level, check.name);
     ui::PlaceAt(corner + ImVec2(kSymbol + 9.0F + kNames, 0.0F));

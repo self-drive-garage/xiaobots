@@ -35,7 +35,7 @@
 #include "robotics/runtime/testing/bench.hpp"
 
 // A person uses the real window, in its smallest size, together with the real helm. The test
-// plays the rest of the app: the rover, the camera, the policy and the recorder.
+// plays the rest of the app: the rover, the camera, the policy, the recorder and a controller.
 
 namespace xiaobots::powerray {
 namespace {
@@ -51,6 +51,10 @@ using ::testing::SizeIs;
 
 constexpr Axes kCentered;
 constexpr Axes kForward = {.forward = 1};
+
+// Where a controller's stick can be.
+constexpr Thumbstick kUp = {.x = 0.0, .y = 1.0};
+constexpr Thumbstick kDown = {.x = 0.0, .y = -1.0};
 
 /// The rest of the app, as one component. The test publishes and reads through its ports.
 class RestOfTheApp final : public runtime::Component {
@@ -75,6 +79,7 @@ public:
     runtime::Output<LichtblickState> lichtblick{ports_, "lichtblick"};
 
     runtime::Latest<HelmState> helm{ports_, "helm"};
+    runtime::Queue<HelmCommand> commands{ports_, "commands", kCapacity};
     runtime::Queue<RecorderCommand> recording{ports_, "recording", kCapacity};
     runtime::Queue<Event> events{ports_, "events", kCapacity};
 };
@@ -88,6 +93,7 @@ runtime::DagSpec Dag() {
                 "lane": "main",
                 "feedback": {
                     "helm": "helm.state",
+                    "commands": "cockpit.commands",
                     "recording": "cockpit.recording",
                     "events": ["cockpit.events", "helm.events"]
                 }
@@ -175,6 +181,17 @@ public:
         std::erase_if(found, [id](const Bytes& frame) { return testing::IdOf(frame) != id; });
         return found;
     }
+    /// The commands of this type to the helm. Forgets all others since the last call.
+    template <class What>
+    std::vector<What> TakeCommands() {
+        std::vector<What> found;
+        for (const HelmCommand& command : TakeAll(rest_->commands)) {
+            if (const auto* what = std::get_if<What>(&command)) {
+                found.push_back(*what);
+            }
+        }
+        return found;
+    }
     template <class What>
     std::vector<What> TakeRecorderCommands() {
         std::vector<What> found;
@@ -207,6 +224,36 @@ public:
         window().input.focused = focused;
         NextFrame();
     }
+    /// The connected controller. If there is none, one comes.
+    Gamepad& Controller() {
+        std::optional<Gamepad>& gamepad = window().input.gamepad;
+        if (!gamepad) {
+            gamepad = Gamepad{.name = "PS4 Controller", .left = {}, .right = {}, .held = {}};
+        }
+        return *gamepad;
+    }
+    void Sticks(Thumbstick left, Thumbstick right = {}) {
+        Controller().left = left;
+        Controller().right = right;
+        NextFrame();
+    }
+    void Hold(PadButton button) { HoldFor(button, 25ms); }
+    void HoldFor(PadButton button, Time duration) {
+        Controller().held.insert(button);
+        Wait(duration);
+    }
+    void Release(PadButton button) {
+        Controller().held.erase(button);
+        NextFrame();
+    }
+    void Press(PadButton button, Time duration = 25ms) {
+        HoldFor(button, duration);
+        Release(button);
+    }
+    void LoseTheController() {
+        window().input.gamepad.reset();
+        NextFrame();
+    }
     void CloseWindow() {
         window().input.close_requested = true;
         NextFrame();
@@ -216,6 +263,11 @@ public:
         talks = false;
         rover.board = {};
         ++rover.generation;
+        Wait(50ms);
+    }
+    void FindTheRoverAgain() {
+        talks = true;
+        rover.board.speed_gear = {SpeedGear::kMedium, Now()};
         Wait(50ms);
     }
 
@@ -375,6 +427,7 @@ TEST(CockpitTest, TakesOverWhenTheMotorsAreOnAlready) {
     app.person.Click("Take over");
     app.Wait(50ms);
     EXPECT_TRUE(app.person.Sees("Driving"));
+    EXPECT_THAT(app.TakeCommands<TakeOver>(), SizeIs(1)) << "another command could switch the motors on";
     EXPECT_THAT(app.TakeSent(Id::PvCommand), IsEmpty()) << "the motors are on, so there is nothing to ask";
 }
 
@@ -396,6 +449,7 @@ TEST(CockpitTest, ASilentRoverCanStillBeSentALock) {
     app.person.Click("End dive");
     EXPECT_THAT(app.TakeSent(Id::PvCommand), SizeIs(1));
     EXPECT_TRUE(app.person.Sees("Ending"));
+    EXPECT_FALSE(app.person.Sees("End dive"));
     app.Wait(3s);
     EXPECT_TRUE(app.person.Sees("The rover did not confirm that its motors are locked.")) << app.person.Screen();
     app.person.Click("End dive");
@@ -445,7 +499,7 @@ TEST(CockpitTest, SpaceAndEscapeStopAndTheNextKeyMovesAgain) {
         EXPECT_EQ(app.Helm().axes, kForward);
         app.person.Press(stop);
         EXPECT_EQ(app.Helm().axes, kCentered) << "W is still held";
-        EXPECT_TRUE(app.person.Sees("Paused: let go of all keys first."));
+        EXPECT_TRUE(app.person.Sees("Paused: let go of the controls first."));
         app.Release(ImGuiKey_W);
         app.Hold(ImGuiKey_W);
         EXPECT_EQ(app.Helm().axes, kForward) << "it moves again without another start";
@@ -508,7 +562,7 @@ TEST(CockpitTest, AKeyThatIsHeldDuringTheStartDoesNotMoveTheRover) {
     app.Wait(200ms);
     EXPECT_TRUE(app.motors_unlocked);
     EXPECT_EQ(app.Helm().axes, kCentered);
-    EXPECT_TRUE(app.person.Sees("Paused: let go of all keys first."));
+    EXPECT_TRUE(app.person.Sees("Paused: let go of the controls first."));
     app.Release(ImGuiKey_W);
     app.Hold(ImGuiKey_W);
     EXPECT_EQ(app.Helm().axes, kForward);
@@ -517,10 +571,10 @@ TEST(CockpitTest, AKeyThatIsHeldDuringTheStartDoesNotMoveTheRover) {
 TEST(CockpitTest, AKeyBeforeTheDiveSaysWhatIsMissing) {
     App app;
     app.person.Press(ImGuiKey_W);
-    EXPECT_TRUE(app.person.Sees("The motors are off. Click Start dive first."));
+    EXPECT_TRUE(app.person.Sees("The motors are off. Start the dive first."));
     EXPECT_FALSE(app.Helm().steering);
     app.Wait(4s);
-    EXPECT_FALSE(app.person.Sees("The motors are off. Click Start dive first."));
+    EXPECT_FALSE(app.person.Sees("The motors are off. Start the dive first."));
 }
 
 // On 2026-12-27 a click beside the window and the Shift key each ended the control for good.
@@ -555,7 +609,7 @@ TEST(CockpitTest, AKeyThatIsHeldWhenTheWindowComesBackHasToBeLetGo) {
         app.NextFrame();
         EXPECT_EQ(app.Helm().axes, kCentered);
     }
-    EXPECT_TRUE(app.person.Sees("Paused: let go of all keys first."));
+    EXPECT_TRUE(app.person.Sees("Paused: let go of the controls first."));
     app.Release(ImGuiKey_W);
     app.Hold(ImGuiKey_W);
     EXPECT_EQ(app.Helm().axes, kForward);
@@ -613,6 +667,491 @@ TEST(CockpitTest, TheGearIsAButtonAndTheRoverHasToConfirmIt) {
     app.person.Click("Low");
     app.Wait(6s);
     EXPECT_TRUE(app.person.Sees("The rover does not take the gear Low. It stays in High.")) << app.person.Screen();
+}
+
+// ---- With a controller -------------------------------------------------------------------------
+
+/// What the window says about the keys and buttons for its own buttons, such as "Lights: L".
+std::vector<std::string> Prompts(const App& app) {
+    std::vector<std::string> prompts;
+    for (const ui::Shown& shown : app.window().shown()) {
+        if (!shown.press.empty()) {
+            prompts.push_back(shown.text + ": " + shown.press);
+        }
+    }
+    return prompts;
+}
+
+TEST(CockpitTest, AWholeDiveWorksWithTheControllerAlone) {
+    App app;
+    app.Sticks({});
+    EXPECT_TRUE(app.person.Sees("Controller"));
+    app.Press(PadButton::kOptions);
+    app.NextFrame();
+    EXPECT_TRUE(app.person.Sees("Start the motors?"));
+    app.Press(PadButton::kCross, 1100ms);
+    app.Wait(100ms);
+    EXPECT_TRUE(app.person.Sees("Driving")) << app.person.Screen();
+
+    app.Sticks({.x = 0.35, .y = 0.55}, kDown);
+    EXPECT_EQ(app.Helm().axes, (Axes{.forward = 0.5, .right = 0.25, .up = -1.0}));
+    app.Wait(100ms);
+    EXPECT_EQ(testing::SticksIn(app.TakeSent(Id::ManualControl).back()),
+              (Motion{.forward = 375, .right = 188, .up = -750}));
+    EXPECT_THAT(app.person.Lit(), ElementsAre("Forward", "Turn", "Dive", "75%", "Medium"));
+    app.Sticks({});
+    EXPECT_EQ(app.Helm().axes, kCentered);
+
+    app.HoldFor(PadButton::kOptions, 5s);
+    app.Release(PadButton::kOptions);
+    EXPECT_TRUE(app.person.Sees("Motors off"));
+    EXPECT_FALSE(app.motors_unlocked);
+    EXPECT_FALSE(app.person.Sees("Start the motors?")) << "it was one press";
+}
+
+TEST(CockpitTest, NoShortPressOfTheControllerSwitchesTheMotors) {
+    App app;
+    app.Sticks({});
+    app.Hold(PadButton::kCross);
+    app.Press(PadButton::kOptions);
+    app.Wait(2s);
+    EXPECT_TRUE(app.person.Sees("Start the motors?"));
+    EXPECT_FALSE(app.Helm().steering) << "it was held before the question came";
+    app.Release(PadButton::kCross);
+    for (int i = 0; i < 5; ++i) {
+        app.Press(PadButton::kCross, 900ms);
+    }
+    EXPECT_TRUE(app.person.Sees("Start the motors?"));
+    EXPECT_FALSE(app.Helm().steering);
+    app.HoldFor(PadButton::kCross, 500ms);
+    app.Focus(false);
+    app.Release(PadButton::kCross);
+    app.HoldFor(PadButton::kCross, 2s);
+    EXPECT_FALSE(app.Helm().steering) << "nobody may see the question behind another window";
+    EXPECT_TRUE(app.person.Sees("Click this window first"));
+    app.Focus(true);
+    app.Wait(2s);
+    EXPECT_FALSE(app.Helm().steering) << "all of the press has to be in front of the pilot";
+    app.Release(PadButton::kCross);
+    app.Press(PadButton::kCircle);
+    EXPECT_FALSE(app.person.Sees("Start the motors?"));
+    EXPECT_THAT(app.TakeSent(Id::PvCommand), IsEmpty());
+
+    app.StartDive();
+    for (int i = 0; i < 5; ++i) {
+        app.Press(PadButton::kOptions, 900ms);
+        app.Press(PadButton::kOptions);
+    }
+    EXPECT_TRUE(app.Helm().can_move);
+}
+
+TEST(CockpitTest, NotYetWinsAlsoAtTheMomentWhenTheMotorsWouldStart) {
+    for (const Time held : {900ms, 925ms, 950ms}) {
+        App app;
+        app.Sticks({});
+        app.Press(PadButton::kOptions);
+        app.person.MoveTo(app.person.Find("Not yet"));
+        app.HoldFor(PadButton::kCross, held + 25ms);
+        app.person.HoldMouse();
+        app.NextFrame();
+        app.person.ReleaseMouse();
+        app.Wait(100ms);
+        EXPECT_FALSE(app.person.Sees("Start the motors?"));
+        EXPECT_FALSE(app.Helm().steering) << held.count();
+    }
+}
+
+TEST(CockpitTest, AShortPressTakesTheSticksFromTheHandset) {
+    App app(/*unlocked=*/true);
+    app.Sticks({});
+    app.NextFrame();
+    EXPECT_THAT(Prompts(app), Contains("Take over: Press OPTIONS"));
+    EXPECT_THAT(Prompts(app), Contains("End dive: Hold OPTIONS"));
+    app.Press(PadButton::kOptions, 700ms);
+    EXPECT_FALSE(app.Helm().steering) << "a long press that was broken off";
+    app.Focus(false);
+    app.Press(PadButton::kOptions);
+    EXPECT_FALSE(app.Helm().steering) << "nobody may see this window";
+    app.NextFrame();
+    EXPECT_THAT(Prompts(app), Not(Contains("Take over: Press OPTIONS")));
+    app.Focus(true);
+    app.Press(PadButton::kOptions);
+    app.Wait(50ms);
+    EXPECT_TRUE(app.person.Sees("Driving"));
+    EXPECT_THAT(app.TakeCommands<TakeOver>(), SizeIs(1)) << "another command could switch the motors on";
+}
+
+TEST(CockpitTest, ALongPressEndsWhatTheHandsetHasStarted) {
+    App app(/*unlocked=*/true);
+    app.Sticks({});
+    app.Focus(false);
+    app.Press(PadButton::kOptions, 1100ms);
+    EXPECT_TRUE(app.person.Sees("Motors off"));
+    EXPECT_FALSE(app.motors_unlocked);
+    EXPECT_THAT(app.TakeSent(Id::ManualControl), IsEmpty()) << "the laptop never had the sticks";
+}
+
+TEST(CockpitTest, TheControllerCanLockASilentRoverFromBehindAnotherWindow) {
+    App app;
+    app.Sticks({});
+    app.StartDive();
+    app.TakeSent(Id::PvCommand);
+    app.Focus(false);
+    app.LoseTheRover();
+    EXPECT_TRUE(app.person.Sees("Not connected"));
+    app.Press(PadButton::kOptions, 1100ms);
+    EXPECT_THAT(app.TakeSent(Id::PvCommand), SizeIs(1));
+}
+
+TEST(CockpitTest, MotorsThatAreAboutToStartDoNotCountAsOff) {
+    // The pilot gives the sticks to the handset before the rover has answered.
+    App app;
+    app.Sticks({});
+    app.obeys = false;
+    app.person.Click("Start dive");
+    app.person.Click("Yes, start the motors");
+    app.person.Click("Details");
+    app.person.Click("Give the sticks to the handset");
+    app.Wait(50ms);
+    EXPECT_FALSE(app.Helm().steering);
+    EXPECT_TRUE(app.person.Sees("Starting")) << app.person.Screen();
+    EXPECT_FALSE(app.person.Sees("Start dive"));
+
+    app.CloseWindow();
+    app.NextFrame();
+    EXPECT_FALSE(app.stopped());
+    app.person.Click("Go on driving");
+
+    app.TakeSent(Id::PvCommand);
+    app.Press(PadButton::kOptions, 1100ms);
+    EXPECT_THAT(app.TakeCommands<EndDive>(), SizeIs(1));
+    EXPECT_THAT(app.TakeSent(Id::PvCommand), SizeIs(1)) << "the lock follows the unlock";
+    EXPECT_TRUE(app.person.Sees("Motors off"));
+}
+
+TEST(CockpitTest, ALongPressEndsTheDiveWhateverHappensMeanwhile) {
+    // The rover comes back with its motors on, and the laptop does not have the sticks any more.
+    for (const Time silent : {0ms, 100ms, 500ms, 900ms}) {
+        App app;
+        app.Sticks({});
+        app.StartDive();
+        app.Focus(false);
+        app.LoseTheRover();
+        app.HoldFor(PadButton::kOptions, silent);
+        app.FindTheRoverAgain();
+        EXPECT_TRUE(app.person.Sees("Motors on")) << app.person.Screen();
+        app.HoldFor(PadButton::kOptions, 1100ms - silent);
+        app.Release(PadButton::kOptions);
+        EXPECT_FALSE(app.motors_unlocked) << silent.count();
+        EXPECT_FALSE(app.Helm().steering);
+    }
+}
+
+TEST(CockpitTest, ALongPressTriesAgainWhenTheRoverDidNotStop) {
+    App app;
+    app.Sticks({});
+    app.StartDive();
+    app.obeys = false;
+    app.TakeSent(Id::PvCommand);
+    app.Press(PadButton::kOptions, 1100ms);
+    EXPECT_TRUE(app.person.Sees("Ending"));
+    app.Press(PadButton::kOptions, 1100ms);
+    EXPECT_THAT(app.TakeSent(Id::PvCommand), SizeIs(2)) << "nobody has to wait for the first answer";
+    app.Wait(3s);
+    EXPECT_TRUE(app.person.Sees("Motors on")) << app.person.Screen();
+    EXPECT_TRUE(app.person.Sees("The rover did not confirm that its motors are locked."));
+    app.obeys = true;
+    TakeAll(app.rest().events);
+    app.Press(PadButton::kOptions, 1100ms);
+    EXPECT_FALSE(app.motors_unlocked);
+    for (const Event& event : TakeAll(app.rest().events)) {
+        EXPECT_NE(Name(event), "pilot_enabled") << "it must not take over instead";
+    }
+}
+
+TEST(CockpitTest, AHeldButtonGoesOnWhenAnotherWindowComesToTheFront) {
+    App app;
+    app.Sticks({});
+    app.StartDive();
+    app.Sticks(kUp);
+    app.Hold(PadButton::kCircle);
+    app.Focus(false);
+    app.Wait(1s);
+    EXPECT_EQ(app.Helm().axes, kCentered);
+    app.Release(PadButton::kCircle);
+
+    app.HoldFor(PadButton::kOptions, 500ms);
+    app.Focus(true);
+    app.Wait(600ms);
+    EXPECT_FALSE(app.motors_unlocked) << "nobody has to press for longer because of that";
+}
+
+TEST(CockpitTest, EveryButtonOfTheControllerDoesWhatTheWindowSays) {
+    App app;
+    app.Sticks({});
+    app.StartDive();
+    const auto press = [&](PadButton button) {
+        app.Press(button);
+        return app.Helm();
+    };
+    EXPECT_EQ(press(PadButton::kUp).strength_percent, 100);
+    EXPECT_EQ(press(PadButton::kUp).strength_percent, 100);
+    EXPECT_EQ(press(PadButton::kDown).strength_percent, 75);
+    EXPECT_EQ(press(PadButton::kR1).gear.chosen, SpeedGear::kHigh);
+    EXPECT_EQ(press(PadButton::kR1).gear.chosen, SpeedGear::kHigh);
+    EXPECT_EQ(press(PadButton::kL1).gear.chosen, SpeedGear::kMedium);
+    EXPECT_EQ(press(PadButton::kL1).gear.chosen, SpeedGear::kLow);
+    EXPECT_TRUE(press(PadButton::kTriangle).light.on);
+    EXPECT_FALSE(press(PadButton::kTriangle).light.on);
+    EXPECT_TRUE(press(PadButton::kSquare).assist_on);
+    EXPECT_FALSE(press(PadButton::kSquare).assist_on);
+    EXPECT_THAT(Prompts(app), ElementsAre("Lights: Triangle", "Hold heading: Square", "End dive: Hold OPTIONS"));
+}
+
+TEST(CockpitTest, TheCircleStopsUntilTheSticksHaveBeenLetGo) {
+    App app;
+    app.Sticks({});
+    app.StartDive();
+    app.Press(PadButton::kSquare);
+    EXPECT_TRUE(app.Helm().assist_on);
+    app.Hold(PadButton::kCircle);
+    EXPECT_FALSE(app.Helm().assist_on);
+    EXPECT_THAT(app.person.Lit(), Contains("Stop"));
+    app.Release(PadButton::kCircle);
+    app.Sticks(kUp);
+    app.Hold(PadButton::kCircle);
+    EXPECT_EQ(app.Helm().axes, kCentered);
+    app.Release(PadButton::kCircle);
+    app.Wait(1s);
+    EXPECT_EQ(app.Helm().axes, kCentered) << "the stick is still pushed";
+    EXPECT_TRUE(app.person.Sees("Paused: let go of the controls first."));
+    app.Sticks({});
+    app.Sticks(kUp);
+    EXPECT_EQ(app.Helm().axes, kForward);
+    app.person.Click("Stop");
+    EXPECT_EQ(app.Helm().axes, kCentered);
+}
+
+TEST(CockpitTest, TheKeysThatStopAlsoStopAStuckStick) {
+    App app;
+    app.Sticks({});
+    app.StartDive();
+    for (const ImGuiKey stop : {ImGuiKey_Space, ImGuiKey_Escape}) {
+        app.Sticks({});
+        app.Sticks(kUp);
+        EXPECT_EQ(app.Helm().axes, kForward);
+        app.person.Press(stop);
+        app.Wait(5s);
+        EXPECT_EQ(app.Helm().axes, kCentered) << "the controller still says that its stick is pushed";
+        app.Hold(ImGuiKey_S);
+        EXPECT_EQ(app.Helm().axes, Axes{.forward = -1}) << "the first press of a key counts already";
+        app.Release(ImGuiKey_S);
+        EXPECT_EQ(app.Helm().axes, kCentered);
+    }
+}
+
+TEST(CockpitTest, StopWinsAgainstAKeyThatIsPressedAtTheSameMoment) {
+    App app;
+    app.Sticks({});
+    app.StartDive();
+    app.Sticks(kUp);
+    app.person.Hold(ImGuiKey_Space);
+    app.Hold(ImGuiKey_W);
+    app.Release(ImGuiKey_Space);
+    app.Wait(1s);
+    EXPECT_EQ(app.Helm().axes, kCentered);
+}
+
+TEST(CockpitTest, TheControllerSteersWhateverWindowIsInFront) {
+    App app;
+    app.Sticks({});
+    app.NextFrame();
+    EXPECT_THAT(Prompts(app), Contains("Start dive: Press OPTIONS"));
+    app.Focus(false);
+    app.Press(PadButton::kOptions);
+    app.NextFrame();
+    EXPECT_FALSE(app.person.Sees("Start the motors?")) << "a dive only starts in front of the pilot";
+    EXPECT_THAT(Prompts(app), Not(Contains("Start dive: Press OPTIONS")));
+    app.Focus(true);
+    app.StartDive();
+    app.Focus(false);
+    app.Wait(5s);
+    EXPECT_TRUE(app.person.Sees("Driving"));
+    app.Sticks(kUp);
+    app.Wait(5s);
+    EXPECT_EQ(app.Helm().axes, kForward);
+    app.Press(PadButton::kTriangle);
+    EXPECT_TRUE(app.Helm().light.on);
+    app.Press(PadButton::kOptions, 1100ms);
+    EXPECT_FALSE(app.Helm().steering);
+}
+
+TEST(CockpitTest, AQuestionPausesTheControllerToo) {
+    App app;
+    app.Sticks({});
+    app.StartDive();
+    app.Sticks(kUp);
+    app.CloseWindow();
+    EXPECT_EQ(app.Helm().axes, kCentered);
+    app.NextFrame();
+    EXPECT_TRUE(app.person.Sees("Paused: a question is open."));
+    app.person.Click("Go on driving");
+    EXPECT_TRUE(app.person.Sees("Paused: let go of the controls first."));
+    app.Sticks({});
+    app.Sticks(kUp);
+    EXPECT_EQ(app.Helm().axes, kForward);
+}
+
+TEST(CockpitTest, TheRoverStopsWhenTheControllerGoesAway) {
+    App app;
+    app.Sticks({});
+    app.StartDive();
+    app.Sticks(kUp);
+    app.LoseTheController();
+    EXPECT_EQ(app.Helm().axes, kCentered);
+    EXPECT_TRUE(app.person.Sees("The controller has gone away.")) << app.person.Screen();
+    app.Sticks(kUp);
+    app.Wait(1s);
+    EXPECT_EQ(app.Helm().axes, kCentered) << "it came back with a pushed stick";
+    EXPECT_TRUE(app.person.Sees("Paused: let go of the controls first."));
+    EXPECT_FALSE(app.person.Sees("The controller has gone away."));
+    app.Sticks({});
+    app.Sticks(kUp);
+    EXPECT_EQ(app.Helm().axes, kForward);
+
+    app.LoseTheController();
+    app.Sticks(kUp);
+    app.Hold(ImGuiKey_S);
+    EXPECT_EQ(app.Helm().axes, Axes{.forward = -1}) << "the keys do not have to wait for the stick";
+    app.LoseTheController();
+    EXPECT_EQ(app.Helm().axes, Axes{.forward = -1}) << "the pilot goes on with the keys";
+    EXPECT_FALSE(app.person.Sees("The controller has gone away."));
+
+    std::vector<std::string_view> events;
+    for (const Event& event : TakeAll(app.rest().events)) {
+        if (IsOneOf<ControllerConnected, ControllerLost>(event)) {
+            events.push_back(Name(event));
+        }
+    }
+    EXPECT_THAT(events, ElementsAre("controller_connected", "controller_lost", "controller_connected",
+                                    "controller_lost", "controller_connected", "controller_lost"));
+}
+
+TEST(CockpitTest, ThePolicyStopsWithTheControllerThatWatchedIt) {
+    App app;
+    app.Sticks({});
+    app.StartDive();
+    app.Press(PadButton::kSquare);
+    EXPECT_TRUE(app.Helm().assist_on);
+    app.LoseTheController();
+    EXPECT_FALSE(app.Helm().assist_on) << "the pilot has nothing in hand to stop it";
+
+    app.Sticks({});
+    app.person.Press(ImGuiKey_W);
+    app.person.Press(ImGuiKey_H);
+    EXPECT_TRUE(app.Helm().assist_on);
+    app.LoseTheController();
+    EXPECT_TRUE(app.Helm().assist_on) << "the pilot sits at the keys";
+}
+
+TEST(CockpitTest, AKeyTakesOverFromTheControllerAndTheOtherWayAround) {
+    App app;
+    app.Sticks({});
+    app.StartDive();
+    app.Sticks(kUp);
+    app.Hold(ImGuiKey_S);
+    EXPECT_EQ(app.Helm().axes, Axes{.forward = -1}) << "the stick may be stuck";
+    app.NextFrame();
+    EXPECT_TRUE(app.person.Sees("Back"));
+    EXPECT_TRUE(app.person.Sees("Right")) << "the window shows the keys";
+    app.Release(ImGuiKey_S);
+    app.Wait(1s);
+    EXPECT_EQ(app.Helm().axes, kCentered);
+    EXPECT_TRUE(app.person.Sees("Driving")) << "the stuck stick keeps nobody from steering";
+    app.Hold(ImGuiKey_W);
+    EXPECT_EQ(app.Helm().axes, kForward);
+    app.Release(ImGuiKey_W);
+
+    app.Sticks({});
+    app.Sticks({}, kUp);
+    EXPECT_EQ(app.Helm().axes, Axes{.up = 1});
+    app.NextFrame();
+    EXPECT_FALSE(app.person.Sees("Right")) << "the window shows the sticks";
+}
+
+TEST(CockpitTest, AKeyTakesOverFromAControllerThatHangs) {
+    // It may be out of reach, until macOS notices. What was held then stays held.
+    for (const PadButton stuck : {PadButton::kCircle, PadButton::kCross, PadButton::kR1}) {
+        App app;
+        app.Sticks({});
+        app.StartDive();
+        app.Hold(stuck);
+        app.Sticks(kUp);
+        for (int i = 0; i < 3; ++i) {
+            app.Hold(ImGuiKey_S);
+            EXPECT_EQ(app.Helm().axes, Axes{.forward = -1});
+            app.Wait(1s);
+            EXPECT_EQ(app.Helm().axes, Axes{.forward = -1});
+            app.Release(ImGuiKey_S);
+            app.Wait(1s);
+            EXPECT_EQ(app.Helm().axes, kCentered);
+        }
+    }
+}
+
+TEST(CockpitTest, TheCircleAlsoStopsTheKeys) {
+    App app;
+    app.Sticks({});
+    app.StartDive();
+    app.Hold(ImGuiKey_W);
+    EXPECT_EQ(app.Helm().axes, kForward);
+    app.Press(PadButton::kCircle);
+    app.Wait(1s);
+    EXPECT_EQ(app.Helm().axes, kCentered) << "W is still held";
+    app.Release(ImGuiKey_W);
+    app.Hold(ImGuiKey_W);
+    EXPECT_EQ(app.Helm().axes, kForward);
+}
+
+TEST(CockpitTest, ThePolicyGivesWayToTheController) {
+    App app;
+    app.Sticks({});
+    app.StartDive();
+    app.Press(PadButton::kSquare);
+    app.Wait(50ms);
+    EXPECT_EQ(app.Helm().assist_status, "On course");
+    app.Sticks({}, kDown);
+    EXPECT_EQ(app.Helm().assist_status, "You are steering");
+    EXPECT_EQ(app.Helm().axes, Axes{.up = -1});
+    app.Sticks({.x = 0.02, .y = 0.01});
+    app.Wait(50ms);
+    EXPECT_EQ(app.Helm().assist_status, "On course");
+}
+
+TEST(CockpitTest, AStickBeforeTheDiveSaysWhatIsMissing) {
+    App app;
+    app.Sticks({});
+    app.Sticks(kUp);
+    app.NextFrame();
+    EXPECT_TRUE(app.person.Sees("The motors are off. Start the dive first."));
+    EXPECT_FALSE(app.Helm().steering);
+}
+
+TEST(CockpitTest, ThePilotChoosesTheStickThatDrives) {
+    App app;
+    app.window().size = {1220.0F, 1400.0F};
+    app.person.Click("Details");
+    EXPECT_FALSE(app.person.Sees("Right stick"));
+    app.Sticks({});
+    app.person.Click("Right stick");
+    app.StartDive();
+    app.Sticks(kUp, kDown);
+    EXPECT_EQ(app.Helm().axes, (Axes{.forward = -1, .up = 1}));
+    app.person.Click("Left stick");
+    EXPECT_EQ(app.Helm().axes, kCentered) << "nothing jumps while the sticks are pushed";
+    app.Sticks({});
+    app.Sticks(kUp, kDown);
+    EXPECT_EQ(app.Helm().axes, (Axes{.forward = 1, .up = -1}));
 }
 
 // ---- Leaving -----------------------------------------------------------------------------------
@@ -845,6 +1384,13 @@ TEST(CockpitTest, EverythingCanBeReadInEverySizeAndByNight) {
         EXPECT_TRUE(app.person.Sees("Could not create")) << app.person.Screen();
         app.Focus(false);
         app.Focus(true);
+        app.Sticks({});
+        app.Sticks({.x = -1.0, .y = 1.0}, {.x = 1.0, .y = -1.0});
+        app.person.Click("Details");
+        app.person.Click("Details");
+        app.LoseTheController();
+        EXPECT_TRUE(app.person.Sees("The controller has gone away."));
+        app.person.Press(ImGuiKey_W);  // There is only room for three alerts.
     }
     app.recorder.active.reset();
     app.recorder.last = {.directory = "/dives/1",
@@ -1027,6 +1573,9 @@ TEST(CockpitTest, AReplayShowsTheDiveWithoutAnyButtonForTheRover) {
     bench.RunFor(100ms);
 
     const testing::Person person(*bench.component().window, [&] { bench.RunFor(25ms); });
+    bench.component().window->input.gamepad =
+        Gamepad{.name = "PS4 Controller", .left = {}, .right = kDown, .held = {PadButton::kOptions}};
+    bench.RunFor(100ms);
     EXPECT_TRUE(person.Sees("Replay 01:15"));
     EXPECT_TRUE(person.Sees("Driving"));
     EXPECT_THAT(person.Lit(), ElementsAre("Forward", "50%", "Low")) << "the gear that the rover reported";

@@ -11,9 +11,9 @@ namespace xiaobots::powerray {
 
 /// Whether the laptop has the sticks, and what the controls ask for.
 ///
-/// The operator starts a session and ends it. If the keys stop counting for a moment, for
+/// The operator starts a session and ends it. If the controls stop counting for a moment, for
 /// example because another window is in front, the session goes on with centered sticks, and
-/// the next key moves the rover again. It ends by itself only when the rover locks its
+/// the next touch moves the rover again. It ends by itself only when the rover locks its
 /// motors or goes quiet.
 class Pilot {
 public:
@@ -30,8 +30,8 @@ public:
         std::uint64_t generation = 0;
         Time last_input{};
         bool unlocked = false;    // the motors have been on during this session
-        std::string paused;       // why the keys do not count, or empty
-        bool must_let_go = true;  // ignore keys that were already held when they did not count
+        std::string paused;       // why the controls do not count, or empty
+        bool must_let_go = true;  // ignore what was already held when it did not count
         Axes axes;
         bool manual = false;  // the operator touches the controls
         bool assist = false;
@@ -47,7 +47,7 @@ public:
 
     bool Start(const Gate& gate, Time now);
     void End(std::string_view reason);
-    /// Centers the sticks and switches the policy off, until a key is pressed again.
+    /// Centers the sticks and switches the policy off, until a control is touched again.
     void StopMoving();
     /// Input that is too old, or that belongs to no running session, changes nothing.
     void Input(const PilotInput& input, Time now);

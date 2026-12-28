@@ -70,7 +70,8 @@ std::string_view Visible(std::string_view label) { return label.substr(0, label.
 std::string_view NameOf(std::string_view label) { return label.starts_with("##") ? label.substr(2) : Visible(label); }
 
 /// Adds a text to the transcript, if a test wants one.
-void Note(std::string_view text, ImVec2 min, ImVec2 max, bool fits = true, bool lit = false) {
+void Note(std::string_view text, ImVec2 min, ImVec2 max, bool fits = true, bool lit = false,
+          std::string_view press = {}) {
     Transcript* transcript = Mine().transcript;
     // A window that has just appeared is only measured in its first frame, and shown after it.
     if (transcript == nullptr || text.empty() || !ImGui::IsRectVisible(min, max) || ImGui::IsWindowAppearing()) {
@@ -84,14 +85,15 @@ void Note(std::string_view text, ImVec2 min, ImVec2 max, bool fits = true, bool 
                            .visible_max = panel->GetClipRectMax(),
                            .panel = panel,
                            .fits = fits,
-                           .lit = lit});
+                           .lit = lit,
+                           .press = std::string(press)});
 }
 
 /// Adds the last widget with its label.
-void NoteItem(std::string_view label, float text_width = 0.0F, bool lit = false) {
+void NoteItem(std::string_view label, float text_width = 0.0F, bool lit = false, std::string_view press = {}) {
     const ImVec2 min = ImGui::GetItemRectMin();
     const ImVec2 max = ImGui::GetItemRectMax();
-    Note(label, min, max, text_width <= max.x - min.x, lit);
+    Note(label, min, max, text_width <= max.x - min.x, lit, press);
 }
 
 /// Draws a text without telling the tests about it.
@@ -100,14 +102,13 @@ void DrawText(ImVec2 corner, std::string_view text, const Look& look, float widt
                      text.data() + text.size(), width);
 }
 
-ImVec4 FillOf(const Tone& tone) {
-    const bool pressed = ImGui::IsItemActive();
-    if (!pressed && !ImGui::IsItemHovered()) {
-        return tone.fill;
-    }
-    // A little closer to the color of the text.
-    const float part = pressed ? 0.22F : 0.11F;
+/// The fill, a part of the way to the color of the text.
+ImVec4 Towards(const Tone& tone, float part) {
     return tone.fill + (tone.text - tone.fill) * ImVec4(part, part, part, part);
+}
+
+ImVec4 FillOf(const Tone& tone) {
+    return ImGui::IsItemActive() ? Towards(tone, 0.22F) : ImGui::IsItemHovered() ? Towards(tone, 0.11F) : tone.fill;
 }
 
 /// Keeps the text of a field within the limit in `UserData`, also when something is pasted.
@@ -260,6 +261,19 @@ void Draw(Symbol symbol, ImVec2 middle, float size, const ImVec4& color) {
             canvas.PathFillConcave(ink);
             break;
         }
+        case Symbol::kTriangle:
+            stroke({at(0.0F, -0.42F), at(0.42F, 0.30F), at(-0.42F, 0.30F)}, ImDrawFlags_Closed);
+            break;
+        case Symbol::kSquare:
+            stroke({at(-0.32F, -0.32F), at(0.32F, -0.32F), at(0.32F, 0.32F), at(-0.32F, 0.32F)}, ImDrawFlags_Closed);
+            break;
+        case Symbol::kUpDown:
+            // Four buttons like a cross. The two that count are filled.
+            canvas.AddRectFilled(at(-0.17F, -0.50F), at(0.17F, -0.15F), ink);
+            canvas.AddRectFilled(at(-0.17F, 0.15F), at(0.17F, 0.50F), ink);
+            canvas.AddRect(at(-0.50F, -0.17F), at(-0.15F, 0.17F), ink);
+            canvas.AddRect(at(0.15F, -0.17F), at(0.50F, 0.17F), ink);
+            break;
     }
 }
 
@@ -318,6 +332,23 @@ bool Clickable(const char* label, ImVec2 size) {
 
 }  // namespace
 
+float Draw(const Cap& cap, ImVec2 corner) {
+    constexpr float kMargin = 4.0F;
+    const Palette& palette = Colors();
+    const Look look = Quiet(12.0F);
+    const bool round = cap.symbol != Symbol::kNone;
+    const ImVec2 text = SizeOf(cap.name, look);
+    const ImVec2 size(round ? kCapSize : std::max(kCapSize, std::ceil(text.x) + 2.0F * kMargin), kCapSize);
+    corner = Whole(corner);
+    Canvas().AddRect(corner, corner + size, Packed(palette.line), round ? kCapSize / 2.0F : 4.0F, 1.5F);
+    if (round) {
+        Draw(cap.symbol, corner + size / 2.0F, 10.0F, palette.quiet);
+    } else {
+        DrawText(corner + (size - text) / 2.0F, cap.name, look);
+    }
+    return size.x;
+}
+
 ImVec2 ButtonSize(std::string_view label, const ButtonLook& look) {
     const std::string_view text = Visible(label);
     float width = 2.0F * kButtonMargin + SizeOf(text, {.size = look.text}).x;
@@ -336,9 +367,22 @@ bool Button(const char* label, bool enabled, const ButtonLook& look) {
     const bool clicked = Clickable(label, ButtonSize(label, look));
     const ImVec2 min = ImGui::GetItemRectMin();
     const ImVec2 max = ImGui::GetItemRectMax();
-    const ImVec2 middle = (min + max) / 2.0F;
+    ImVec2 middle = (min + max) / 2.0F;
     Canvas().AddRectFilled(min, max, Packed(FillOf(tone)), kRounding);
+    if (look.progress > 0.0F) {
+        Canvas().PushClipRect(min, {min.x + (max.x - min.x) * look.progress, max.y}, true);
+        Canvas().AddRectFilled(min, max, Packed(Towards(tone, 0.35F)), kRounding);
+        Canvas().PopClipRect();
+    }
 
+    float note_width = 0.0F;
+    if (!look.note.empty()) {
+        constexpr float kGap = 3.0F;
+        const Look small{.size = 12.0F, .color = tone.text};
+        note_width = SizeOf(look.note, small).x;
+        DrawText({middle.x - note_width / 2.0F, middle.y + (look.text + kGap - small.size) / 2.0F}, look.note, small);
+        middle.y -= (small.size + kGap) / 2.0F;
+    }
     float width = text_width;
     float x = middle.x - width / 2.0F;
     if (look.symbol != Symbol::kNone) {
@@ -349,7 +393,7 @@ bool Button(const char* label, bool enabled, const ButtonLook& look) {
         x += look.text + gap;
     }
     DrawText({x, middle.y - look.text / 2.0F}, text, words);
-    NoteItem(label, width, look.chosen);
+    NoteItem(label, std::max(width, note_width), look.chosen, look.note);
     return clicked;
 }
 
@@ -372,7 +416,7 @@ std::optional<std::size_t> Choices(const char* id, std::span<const std::string> 
     return clicked;
 }
 
-bool Switch(const char* label, const char* key, bool on, ImVec2 size, bool enabled) {
+bool Switch(const char* label, const Cap& cap, bool on, ImVec2 size, bool enabled) {
     constexpr ImVec2 kTrack = {32.0F, 18.0F};
     constexpr float kKnob = 6.0F;
     constexpr float kGap = 8.0F;
@@ -397,16 +441,12 @@ bool Switch(const char* label, const char* key, bool on, ImVec2 size, bool enabl
         canvas.AddCircleFilled(track + ImVec2(round, round), kKnob - 1.0F, Packed(palette.quiet));
     }
     const Look words{.size = 14.0F};
-    const Look hint = Quiet(12.0F);
     const ImVec2 text = SizeOf(label, words);
     const float x = track.x + kTrack.x + kGap;
     DrawText({x, middle - text.y / 2.0F}, label, words);
-    // The key, as a small copy of those that steer.
-    constexpr ImVec2 kCap = {18.0F, 18.0F};
-    const ImVec2 cap = Whole({x + text.x + kGap - 1.0F, middle - kCap.y / 2.0F});
-    canvas.AddRect(cap, cap + kCap, Packed(palette.line), 4.0F, 1.5F);
-    DrawText(cap + (kCap - SizeOf(key, hint)) / 2.0F, key, hint);
-    NoteItem(label, cap.x + kCap.x - min.x, on);
+    const float after = x + text.x + kGap - 1.0F;
+    const float width = after + Draw(cap, {after, middle - kCapSize / 2.0F}) - min.x;
+    NoteItem(label, width, on, cap.name);
     return clicked;
 }
 
@@ -436,7 +476,18 @@ void KeyCap(const char* key, const char* meaning, bool lit, ImVec2 size, bool en
     const float top = (min.y + max.y - kKeySize - kMeaningSize) / 2.0F - 1.0F;
     DrawText({middle - SizeOf(key, letter).x / 2.0F, top}, key, letter);
     DrawText({middle - width / 2.0F, top + kKeySize}, meaning, words);
-    NoteItem(meaning, width, lit);
+    NoteItem(meaning, width, lit, key);
+}
+
+void Lamp(const char* text, bool lit, ImVec2 corner, ImVec2 size) {
+    constexpr float kMargin = 4.0F;
+    const Palette& palette = Colors();
+    const Look look{.size = 12.0F, .color = lit ? palette.chosen.text : palette.quiet};
+    if (lit) {
+        Canvas().AddRectFilled(corner, corner + size, Packed(palette.chosen.fill), 4.0F);
+    }
+    DrawText({corner.x + kMargin, corner.y + (size.y - look.size) / 2.0F}, text, look);
+    Note(text, corner, corner + size, SizeOf(text, look).x + 2.0F * kMargin <= size.x, lit);
 }
 
 void TextField(const char* label, const char* hint, std::string& text, int limit) {
@@ -510,10 +561,10 @@ Dialog::Dialog(const char* title, float width) {
 
 Dialog::~Dialog() { ImGui::End(); }
 
-void Dialog::AlignButtons(std::span<const std::string_view> labels) {
+void Dialog::AlignButtons(std::initializer_list<ImVec2> sizes) {
     float width = -ImGui::GetStyle().ItemSpacing.x;
-    for (const std::string_view label : labels) {
-        width += ButtonSize(label).x + ImGui::GetStyle().ItemSpacing.x;
+    for (const ImVec2& size : sizes) {
+        width += size.x + ImGui::GetStyle().ItemSpacing.x;
     }
     ImGui::Spacing();
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0F, ImGui::GetContentRegionAvail().x - width));

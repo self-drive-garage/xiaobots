@@ -83,9 +83,9 @@ void Pilot::Input(const PilotInput& input, Time now) {
     if (!session.manual && session.assist && session.engagement == 0) {
         Engage();
     }
-    session.axes = session.can_steer() ? Axes{.forward = std::clamp(input.axes.forward, -1, 1),
-                                              .right = std::clamp(input.axes.right, -1, 1),
-                                              .up = std::clamp(input.axes.up, -1, 1)}
+    session.axes = session.can_steer() ? Axes{.forward = std::clamp(input.axes.forward, -1.0, 1.0),
+                                              .right = std::clamp(input.axes.right, -1.0, 1.0),
+                                              .up = std::clamp(input.axes.up, -1.0, 1.0)}
                                        : Axes{};
 }
 

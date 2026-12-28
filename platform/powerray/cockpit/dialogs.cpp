@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <stop_token>
-#include <string_view>
 #include <utility>
 
 #include "platform/powerray/cockpit/assessment.hpp"
@@ -23,11 +22,12 @@ ui::ButtonLook Main() { return {.tone = ui::Colors().chosen}; }
 
 /// The two buttons at the end of a dialog. The second does what the dialog is about.
 enum class Answer : std::uint8_t { kNone, kNo, kYes };
-Answer AskWith(const char* no, const char* yes, bool yes_enabled = true) {
-    ui::Dialog::AlignButtons(std::array<std::string_view, 2>{no, yes});
-    const bool said_no = ui::Button(no);
+Answer AskWith(const char* no, const char* yes, bool yes_enabled = true, const ui::ButtonLook& no_look = {},
+               const ui::ButtonLook& yes_look = Main()) {
+    ui::Dialog::AlignButtons({ui::ButtonSize(no, no_look), ui::ButtonSize(yes, yes_look)});
+    const bool said_no = ui::Button(no, true, no_look);
     ImGui::SameLine();
-    const bool said_yes = ui::Button(yes, yes_enabled, Main());
+    const bool said_yes = ui::Button(yes, yes_enabled, yes_look);
     return said_no ? Answer::kNo : said_yes ? Answer::kYes : Answer::kNone;
 }
 
@@ -58,9 +58,11 @@ void Dialogs::AskToStart(const View& view, Outbox& out) {
 }
 
 bool Dialogs::DrawOne(StartQuestion& question, const View& view, Outbox& out) {
-    // Only a deliberate click starts the motors, so these keys say no.
+    // Only something deliberate starts the motors: a click, or holding a button of the
+    // controller. So these keys say no.
     constexpr std::array kNo = {ImGuiKey_Escape, ImGuiKey_Enter, ImGuiKey_KeypadEnter, ImGuiKey_Space};
-    if (AnyPressed(kNo) || !view.helm->can_start || question.generation != view.helm->generation) {
+    if (AnyPressed(kNo) || view.controller.pressed.contains(PadButton::kCircle) || !view.helm->can_start ||
+        question.generation != view.helm->generation) {
         return false;
     }
     const bool just_asked = std::exchange(question.just_asked, false);
@@ -72,16 +74,24 @@ bool Dialogs::DrawOne(StartQuestion& question, const View& view, Outbox& out) {
     if (view.recorder && !view.recorder->error.empty()) {
         ui::Paragraph("This dive may not be recorded. " + view.recorder->error, {.color = ui::Colors().caution.ink});
     }
-    switch (AskWith("Not yet", "Yes, start the motors", !just_asked)) {
-        case Answer::kNo:
-            return false;
-        case Answer::kYes:
-            out.commands.Publish(StartDive{.generation = question.generation});
-            return false;
-        case Answer::kNone:
-            break;
+    ui::ButtonLook no;
+    ui::ButtonLook yes = Main();
+    if (view.controller.in_use) {
+        ui::Paragraph(view.focused ? "On the controller, hold the cross for one second to start."
+                                   : "Click this window first to use the controller here.",
+                      ui::Quiet());
+        no.symbol = ui::Symbol::kRing;
+        yes.symbol = ui::Symbol::kCross;
     }
-    return true;
+    // Behind another window, nobody may see the question.
+    const bool held = question.yes.Update(view.controller, PadButton::kCross, view.focused && view.controller.in_use,
+                                          view.now) == Press::kLong;
+    yes.progress = question.yes.progress();
+    const Answer answer = AskWith("Not yet", "Yes, start the motors", !just_asked, no, yes);
+    if (answer == Answer::kYes || (held && answer == Answer::kNone)) {
+        out.commands.Publish(StartDive{.generation = question.generation});
+    }
+    return answer == Answer::kNone && !held;
 }
 
 void Dialogs::AskToLeave() {
@@ -183,7 +193,7 @@ void Dialogs::StartCheck(const char* title, BackgroundJob<std::string>::Work wor
 bool Dialogs::DrawOne(CheckReport& report, const View&, Outbox&) {
     const ui::Dialog dialog(report.title, 480.0F);
     ui::Paragraph(report.text);
-    ui::Dialog::AlignButtons(std::array<std::string_view, 1>{"Close"});
+    ui::Dialog::AlignButtons({ui::ButtonSize("Close")});
     return !ui::Button("Close") && !EscapePressed();
 }
 

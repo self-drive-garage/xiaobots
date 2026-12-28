@@ -73,6 +73,12 @@ TEST(EventsTest, RowsFromOtherVersionsAreNoProblem) {
     ASSERT_TRUE(event);
     EXPECT_TRUE(std::get<MotorWritten>(event->what).locked);
     EXPECT_EQ(std::get<MotorWritten>(event->what).generation, 0U);
+
+    // Before version 1.2.0, only keys could steer.
+    const auto keys = EventFromJson({{"event", "pilot_input"}, {"host_us", 1}, {"forward", 1}, {"up", -1}});
+    ASSERT_TRUE(keys);
+    EXPECT_EQ(std::get<PilotInputChanged>(keys->what).forward, 1.0);
+    EXPECT_EQ(std::get<PilotInputChanged>(keys->what).up, -1.0);
 }
 
 }  // namespace

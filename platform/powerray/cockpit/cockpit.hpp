@@ -23,8 +23,8 @@
 
 namespace xiaobots::powerray {
 
-/// The operator's window. It shows the newest messages and turns clicks and keys into
-/// commands; it decides nothing itself. Closing it ends the app.
+/// The operator's window. It shows the newest messages, and turns clicks, keys and what a game
+/// controller does into commands; it decides nothing itself. Closing it ends the app.
 ///
 /// The camera's picture fills it, because that is what a pilot looks at. A strip above the
 /// picture says what is going on, a bar below it has everything that is needed to drive, and
@@ -34,7 +34,8 @@ namespace xiaobots::powerray {
 /// is nothing about recordings, and in a replay, where nobody listens to commands, it shows
 /// what the operator did.
 ///
-/// Setting: "title", the name of the mode.
+/// Settings: "title", the name of the mode, and "drive_stick", the stick of a controller that
+/// drives forward and back: "left" or "right".
 class Cockpit final : public runtime::Component {
 public:
     Cockpit(runtime::Setup& setup, OpenWindow open_window);

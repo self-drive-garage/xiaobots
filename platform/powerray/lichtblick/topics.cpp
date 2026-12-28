@@ -172,7 +172,8 @@ Level LevelOf(const Event& event) {
     if (IsOneOf<TelemetryConnectionError, ControlTransportError>(event) || (stopped != nullptr && stopped->error)) {
         return Level::ERROR;
     }
-    if (IsOneOf<TelemetryStale, MotorRequestRejected, MotorRequestFailed, VideoWarning, ControlLogOverflow>(event)) {
+    if (IsOneOf<TelemetryStale, MotorRequestRejected, MotorRequestFailed, ControllerLost, VideoWarning,
+                ControlLogOverflow>(event)) {
         return Level::WARNING;
     }
     return Level::INFO;
@@ -263,9 +264,9 @@ void Topics::Add(const TelemetryRecord& record) {
 }
 
 void Topics::Add(const Event& event) {
-    // There are many written sticks, and "/sticks/sent" shows them better. The folder of a
+    // The sticks move all the time, and "/sticks/sent" shows that better. The folder of a
     // recording means nothing to someone who only gets the file, and it has the user's name.
-    if (IsOneOf<StickWritten, RecordingPath>(event)) {
+    if (IsOneOf<StickWritten, PilotInputChanged, RecordingPath>(event)) {
         return;
     }
     Publish("/log", event.at,

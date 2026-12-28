@@ -23,6 +23,10 @@ constexpr std::uint64_t kLongestBoardGapUs = 250'000;
 constexpr std::uint64_t kShortestPicture = 900;
 constexpr std::uint64_t kLongestPicture = 9000;
 
+/// Hardly anybody pushes a controller's stick exactly straight. Less than this, in thousandths
+/// of its travel, does not count as a turn.
+constexpr int kClearly = 100;
+
 json ToJson(const Motion& motion) { return {motion.forward, motion.right, motion.up}; }
 
 }  // namespace
@@ -99,8 +103,8 @@ void Coverage::AddWrite(const StickWritten& written, Time at) {
     const bool new_session = std::exchange(pilot_, session) != session;
     if (const auto elapsed = sticks_.Add(at, new_session); !elapsed) {
         writes_.clear();
-    } else if (const Motion& before = writes_.back().motion; before.forward > 0) {
-        (before.right < 0 ? left_ : before.right > 0 ? right_ : straight_) += *elapsed;
+    } else if (const Motion& before = writes_.back().motion; before.forward >= kClearly) {
+        (before.right <= -kClearly ? left_ : before.right >= kClearly ? right_ : straight_) += *elapsed;
     }
     writes_.push_back({.at = at,
                        .motion = {.forward = static_cast<std::int16_t>(written.wire_axes.z),

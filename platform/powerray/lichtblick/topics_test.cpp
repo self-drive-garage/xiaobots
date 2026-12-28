@@ -160,10 +160,12 @@ TEST(TopicsTest, EventsAreALogWithLevels) {
     topics.Add(Event{250ms, UnlockIntent{.generation = 1}});
     topics.Add(Event{1s, MotorRequested{.generation = 1, .locked = false}});
     topics.Add(Event{1s, StickWritten{}});
+    topics.Add(Event{1s, PilotInputChanged{.forward = 0.5}});
     topics.Add(Event{1s, RecordingPath{.directory = "/Users/someone/Movies/PowerRay", .reason = "record_pressed"}});
     topics.Add(Event{2s, BoardStatus{.text = "NOT INTO WATER", .severity = 2}});
     topics.Add(Event{2s, BoardStatus{.text = "low battery", .severity = 4}});
     topics.Add(Event{2s, BoardStatus{.text = "hello", .severity = 6}});
+    topics.Add(Event{2s, ControllerLost{.name = "Pad"}});
     topics.Add(Event{3s, TelemetryConnectionError{.connection = 1, .generation = 1, .error = "timed out"}});
     topics.Add(Event{4s, RecordingStopped{.reason = "write_error", .requested_host_us = 4, .error = "disk full"}});
 
@@ -173,13 +175,14 @@ TEST(TopicsTest, EventsAreALogWithLevels) {
         lines.push_back(log["level"].get<std::string>() + " " + log["name"].get<std::string>() + " | " +
                         log["message"].get<std::string>());
     }
-    EXPECT_THAT(lines, ElementsAre("INFO unlock_intent | unlock_intent", "INFO motor_requested | locked: false",
-                                   "ERROR board_status | severity: 2, text: NOT INTO WATER",
-                                   "WARNING board_status | severity: 4, text: low battery",
-                                   "INFO board_status | severity: 6, text: hello",
-                                   "ERROR telemetry_connection_error | error: timed out",
-                                   "ERROR recording_stopped | error: disk full, reason: write_error, "
-                                   "requested_host_us: 4"));
+    EXPECT_THAT(lines,
+                ElementsAre("INFO unlock_intent | unlock_intent", "INFO motor_requested | locked: false",
+                            "ERROR board_status | severity: 2, text: NOT INTO WATER",
+                            "WARNING board_status | severity: 4, text: low battery",
+                            "INFO board_status | severity: 6, text: hello", "WARNING controller_lost | name: Pad",
+                            "ERROR telemetry_connection_error | error: timed out",
+                            "ERROR recording_stopped | error: disk full, reason: write_error, "
+                            "requested_host_us: 4"));
 }
 
 TEST(TopicsTest, TheHelmComesWithEveryChangeAndOnceASecond) {

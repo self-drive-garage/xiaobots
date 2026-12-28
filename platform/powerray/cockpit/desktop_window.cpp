@@ -1,5 +1,6 @@
 #include "platform/powerray/cockpit/desktop_window.hpp"
 
+#include <cfloat>
 #include <stdexcept>
 
 // GLFW's header brings the OpenGL functions with it. Apple would rather see Metal, but OpenGL
@@ -10,6 +11,7 @@
 #include "GLFW/glfw3.h"
 #include "imgui/imgui_impl_glfw.h"
 #include "imgui/imgui_impl_opengl3.h"
+#include "platform/powerray/cockpit/glfw_gamepad.hpp"
 #include "platform/powerray/cockpit/ui.hpp"
 
 namespace xiaobots::powerray {
@@ -79,6 +81,9 @@ public:
     }
 
     Input BeginFrame(Time) override {
+        if (!focused()) {
+            FindPointer();
+        }
         glfwPollEvents();
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
@@ -86,8 +91,7 @@ public:
         // The window stays open until this object goes away.
         const bool close_requested = glfwWindowShouldClose(window_.get()) == GLFW_TRUE;
         glfwSetWindowShouldClose(window_.get(), GLFW_FALSE);
-        return {.focused = glfwGetWindowAttrib(window_.get(), GLFW_FOCUSED) == GLFW_TRUE,
-                .close_requested = close_requested};
+        return {.focused = focused(), .close_requested = close_requested, .gamepad = gamepad_.Read()};
     }
 
     void EndFrame() override {
@@ -112,9 +116,26 @@ public:
     }
 
 private:
+    bool focused() const { return Is(GLFW_FOCUSED); }
+    bool Is(int attribute) const { return glfwGetWindowAttrib(window_.get(), attribute) == GLFW_TRUE; }
+
+    /// While another window is in front, GLFW does not say on its own where the pointer is. The
+    /// click that brings this one to the front would count where the pointer was before.
+    void FindPointer() const {
+        double x = 0.0;
+        double y = 0.0;
+        glfwGetCursorPos(window_.get(), &x, &y);
+        if (Is(GLFW_HOVERED)) {
+            ImGui_ImplGlfw_CursorPosCallback(window_.get(), x, y);
+        } else {
+            ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);  // That is how it writes "nowhere".
+        }
+    }
+
     Glfw glfw_;
     WindowHandle window_;
     ui::Style style_;
+    GamepadReader gamepad_;
     GLuint picture_ = 0;
 };
 

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <span>
@@ -56,6 +57,10 @@ enum class Symbol : std::uint8_t {
     kStop,
     kSun,
     kMoon,
+    // On the buttons of a PlayStation controller, together with kCross and kRing.
+    kTriangle,
+    kSquare,
+    kUpDown,  // its direction buttons
 };
 Symbol SymbolOf(Level level);
 /// Draws it at a fixed place, `size` high and wide.
@@ -86,13 +91,24 @@ std::string Shortened(std::string text, float width, const Look& look = {});
 //
 // A label's part after "##" is not shown.
 
+/// What to press for something: a key of the keyboard, or a button of a controller.
+struct Cap {
+    std::string_view name;          // "L", or "Triangle" if it shows a symbol
+    Symbol symbol = Symbol::kNone;  // in a round cap, instead of the name
+};
+/// Draws it at a fixed place, and returns how wide it is.
+float Draw(const Cap& cap, ImVec2 corner);
+inline constexpr float kCapSize = 18.0F;
+
 struct ButtonLook {
     ImVec2 size = {};               // 0 fits the label
     std::optional<Tone> tone = {};  // a button that stands out
     Symbol symbol = Symbol::kNone;
     std::optional<ImVec4> symbol_color = {};
     float text = 15.0F;
-    bool chosen = false;  // it is lit, also while it cannot be used
+    bool chosen = false;         // it is lit, also while it cannot be used
+    std::string_view note = {};  // a small second line, such as what to press on the controller
+    float progress = 0.0F;       // from 0 to 1, of something that has to be held
 };
 /// Returns true when it was clicked. A double click is one click here, because the first half may
 /// have changed what the button does.
@@ -101,11 +117,13 @@ ImVec2 ButtonSize(std::string_view label, const ButtonLook& look = {});
 /// Several buttons side by side, one of which is chosen. Returns the one that was clicked.
 std::optional<std::size_t> Choices(const char* id, std::span<const std::string> labels,
                                    std::optional<std::size_t> chosen, ImVec2 each, bool enabled = true);
-/// Something that is on or off, and the key that switches it. Returns true when it was clicked.
-bool Switch(const char* label, const char* key, bool on, ImVec2 size, bool enabled = true);
+/// Something that is on or off, and what else switches it. Returns true when it was clicked.
+bool Switch(const char* label, const Cap& cap, bool on, ImVec2 size, bool enabled = true);
 /// A key of the keyboard, and what it does. It is lit while it is pressed. ImGui::IsItemActive()
 /// tells whether the mouse holds it.
 void KeyCap(const char* key, const char* meaning, bool lit, ImVec2 size, bool enabled);
+/// A small word that is lit while something happens.
+void Lamp(const char* text, bool lit, ImVec2 corner, ImVec2 size);
 /// A field for one line of at most `limit` characters, as wide as the dialog.
 void TextField(const char* label, const char* hint, std::string& text, int limit);
 /// A line that opens and closes a part of a panel. Returns true while it is open.
@@ -145,8 +163,8 @@ public:
     Dialog(const Dialog&) = delete;
     Dialog& operator=(const Dialog&) = delete;
 
-    /// Moves to the place for the dialog's buttons, at the end on the right.
-    static void AlignButtons(std::span<const std::string_view> labels);
+    /// Moves to the place for buttons of these sizes, at the end on the right.
+    static void AlignButtons(std::initializer_list<ImVec2> sizes);
 };
 
 // ---- For tests --------------------------------------------------------------------------
@@ -161,6 +179,7 @@ struct Shown {
     const void* panel = nullptr;  // the same for everything in one panel
     bool fits = true;             // the text is not wider than its button
     bool lit = false;             // chosen, pressed or switched on
+    std::string press = {};       // what else does the same as a click
 
     bool whole_line() const { return min.x >= visible_min.x && max.x <= visible_max.x; }
     bool whole() const { return whole_line() && min.y >= visible_min.y && max.y <= visible_max.y; }
