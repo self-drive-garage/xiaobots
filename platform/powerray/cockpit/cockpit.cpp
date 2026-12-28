@@ -4,8 +4,8 @@
 #include <utility>
 
 #include "imgui/imgui.h"
-#include "platform/powerray/cockpit/camera_view.hpp"
-#include "platform/powerray/cockpit/telemetry_panel.hpp"
+#include "platform/powerray/cockpit/details.hpp"
+#include "platform/powerray/cockpit/picture.hpp"
 #include "platform/powerray/cockpit/ui.hpp"
 
 namespace xiaobots::powerray {
@@ -14,7 +14,6 @@ namespace {
 using runtime::Need;
 
 constexpr Time kFramePeriod = std::chrono::milliseconds(25);
-constexpr float kSidePanelWidth = 293.0F;
 
 /// The newest message, or an empty one before the first has arrived.
 template <class T>
@@ -39,8 +38,7 @@ Cockpit::Cockpit(runtime::Setup& setup, OpenWindow open_window)
       out_(setup.ports),
       title_(setup.settings.Get<std::string>("title", "")),
       open_window_(std::move(open_window)),
-      stop_(setup.stop),
-      toolbar_(title_) {}
+      stop_(setup.stop) {}
 
 void Cockpit::Start(Time) { window_ = open_window_("PowerRay " + title_); }
 
@@ -52,9 +50,20 @@ void Cockpit::Step(Time now) {
     }
     next_frame_ = now + kFramePeriod;
     const Window::Input input = window_->BeginFrame(now);
-    Draw(CollectView(now, input));
-    window_->EndFrame();
+    const View view = CollectView(now, input);
     if (input.close_requested) {
+        const Situation situation = SituationOf(view);
+        const bool nothing_to_end = situation == Situation::kMotorsOff ||
+                                    (situation == Situation::kNotConnected && !view.helm->motors_may_be_on);
+        if (view.replay || nothing_to_end) {
+            stop_.request_stop();
+        } else {
+            dialogs_.AskToLeave();
+        }
+    }
+    Draw(view);
+    window_->EndFrame();
+    if (dialogs_.may_leave()) {
         stop_.request_stop();
     }
 }
@@ -62,7 +71,7 @@ void Cockpit::Step(Time now) {
 View Cockpit::CollectView(Time now, const Window::Input& input) const {
     return {.now = now,
             .focused = input.focused,
-            .closing = input.close_requested,
+            .replay = !out_.commands.connected(),
             .camera = NewestOf(camera_),
             .rover_info = NewestOf(rover_info_),
             .rover = NewestOf(rover_),
@@ -75,46 +84,48 @@ View Cockpit::CollectView(Time now, const Window::Input& input) const {
 }
 
 void Cockpit::Draw(const View& view) {
+    constexpr float kMargin = 12.0F;
     if (view.picture && view.picture != uploaded_) {
         texture_ = window_->Upload(*view.picture);
         uploaded_ = view.picture;
     }
+    ui::Use(appearance_.night ? ui::kNight : ui::kDay);
 
-    // From the edges to the middle. The camera gets what is left.
+    // What is drawn first lies in front. The picture gets what the others leave.
     const ImVec2 screen = ImGui::GetIO().DisplaySize;
-    float top = 0.0F;
-    float bottom = screen.y;
-    const float middle = screen.x - kSidePanelWidth;
+    const float bottom = screen.y - Controls::kHeight;
+    dialogs_.Draw(view, out_);
     {
-        const ui::Panel panel("toolbar", {.corner = {0.0F, 0.0F}, .size = {screen.x, 0.0F}});
-        toolbar_.Draw(view, out_, recording_, checks_, motors_.asking());
-        top += panel.height();
+        const ui::Panel panel("top", {.size = {screen.x, kTopBarHeight}});
+        DrawTopBar(view, out_, appearance_);
+    }
+    {
+        const ui::Panel panel("controls", {.position = {0.0F, bottom}, .size = {screen.x, Controls::kHeight}});
+        controls_.Draw(view, out_, dialogs_);
+    }
+    const float right = screen.x - (appearance_.details ? kDetailsWidth : 0.0F);
+    if (appearance_.details) {
+        const ui::Panel panel("details", {.position = {right, kTopBarHeight},
+                                          .size = {kDetailsWidth, bottom - kTopBarHeight},
+                                          .padding = {16.0F, 10.0F},
+                                          .scrolls = true});
+        DrawDetails(view, out_, dialogs_);
     }
     if (view.recorder) {
-        recording_.DrawDialogs(view, out_);
-        const ui::Panel panel("recording", {.corner = {0.0F, bottom}, .size = {screen.x, 0.0F}, .from_bottom = true});
-        recording_.Draw(view, out_, checks_, motors_.asking());
-        bottom -= panel.height();
+        dive_card_.Draw(view, dialogs_, {right - kMargin, bottom - kMargin});
     }
-    {
-        const ui::Panel panel("rover", {.corner = {middle, top}, .size = {kSidePanelWidth, bottom - top}});
-        motors_.Draw(view, out_, recording_.editing());
-        ImGui::Separator();
-        DrawTelemetry(view);
+
+    const ImVec2 corner(0.0F, kTopBarHeight);
+    const ImVec2 size(right, bottom - kTopBarHeight);
+    const ui::Panel panel("picture", {.position = corner, .size = size, .fill = ImVec4(0.0F, 0.0F, 0.0F, 1.0F)});
+    const Area free = DrawPicture(view, texture_, alerts_.Update(view, controls_.pushed_in_vain(view.now)));
+    if (view.recorder && view.recorder->active) {
+        marks_.Draw(view, out_, {free.min.x, free.max.y}, free.max.x - free.min.x, !dialogs_.open());
     }
-    motors_.DrawQuestion(view, out_);
-    if (out_.commands.connected()) {
-        const ui::Panel panel(
-            "pilot",
-            {.corner = {0.0F, bottom}, .size = {middle, 0.0F}, .from_bottom = true, .padding = {10.0F, 10.0F}});
-        pilot_.Draw(view, out_, recording_.editing(), motors_.asking());
-        bottom -= panel.height();
+    if (dialogs_.open()) {
+        constexpr ImVec4 kShade = {0.0F, 0.0F, 0.0F, 0.5F};
+        ImGui::GetWindowDrawList()->AddRectFilled(corner, corner + size, ImGui::GetColorU32(kShade));
     }
-    {
-        const ui::Panel panel("camera", {.corner = {0.0F, top}, .size = {middle, bottom - top}, .fill = ui::kBase});
-        DrawCamera(view, texture_);
-    }
-    checks_.DrawReport(view);
 }
 
 }  // namespace xiaobots::powerray

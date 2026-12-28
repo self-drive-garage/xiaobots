@@ -10,16 +10,14 @@
 #include "platform/powerray/messages/events.hpp"
 #include "platform/powerray/messages/recording.hpp"
 #include "platform/powerray/messages/rover.hpp"
-#include "platform/powerray/recording/recording_gate.hpp"
 #include "platform/powerray/recording/session.hpp"
 #include "robotics/runtime/component.hpp"
 
 namespace xiaobots::powerray {
 
-/// Saves dives, so that no dive is lost because someone forgot to press a button: it starts
-/// when the operator goes to unlock the motors, or when the rover reports that they were
-/// unlocked with the handset, and it stops when they are locked. The operator can also start
-/// and stop it at any time.
+/// Saves dives, so that no dive is lost because someone forgot to press a button: it records
+/// from when the rover reports that its motors are unlocked, whoever did that, until it
+/// reports that they are locked. The operator can also start and stop it at any time.
 ///
 /// Setting: "folder", where the recordings go.
 class Recorder final : public runtime::Component {
@@ -62,8 +60,8 @@ private:
     const nlohmann::json dag_;
 
     std::optional<Session> session_;
-    std::deque<Event> history_;  // the last events before a recording
-    RecordingGate gate_;
+    std::deque<Event> history_;            // the last events before a recording
+    std::optional<bool> motors_unlocked_;  // as the rover last reported, on any connection
     RecorderState view_;
     bool view_changed_ = false;
     Time next_publish_{};

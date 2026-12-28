@@ -2,7 +2,6 @@
 
 #include "platform/powerray/messages/camera.hpp"
 #include "platform/powerray/messages/control.hpp"
-#include "platform/powerray/messages/events.hpp"
 #include "platform/powerray/messages/lichtblick.hpp"
 #include "platform/powerray/messages/recording.hpp"
 #include "platform/powerray/messages/rover.hpp"
@@ -13,8 +12,8 @@ namespace xiaobots::powerray {
 /// Everything one frame shows: the newest message of every kind.
 struct View {
     Time now{};
-    bool focused = true;
-    bool closing = false;
+    bool focused = true;  // the keyboard belongs to this window
+    bool replay = false;  // nobody listens to commands
 
     runtime::MessagePtr<CameraStatus> camera;
     runtime::MessagePtr<SourceInfo> rover_info;
@@ -27,16 +26,6 @@ struct View {
     runtime::MessagePtr<JournalState> journal;
     runtime::MessagePtr<MotionProposal> proposal;  // when this mode has no policy
     runtime::MessagePtr<LichtblickState> lichtblick;
-};
-
-/// What the operator's clicks and keys turn into.
-struct Outbox {
-    explicit Outbox(runtime::PortTable& ports)
-        : commands(ports, "commands"), recording(ports, "recording"), events(ports, "events") {}
-
-    runtime::Output<HelmCommand> commands;
-    runtime::Output<RecorderCommand> recording;
-    runtime::Output<Event> events;
 };
 
 }  // namespace xiaobots::powerray

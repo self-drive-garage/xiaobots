@@ -5,7 +5,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <format>
+#include <system_error>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -27,6 +29,15 @@ constexpr std::size_t kEventCapacity = 4096;
 constexpr std::size_t kRecordCapacity = 4096;
 constexpr std::size_t kVideoCapacity = 256;
 constexpr std::size_t kCommandCapacity = 64;
+
+std::optional<std::uint64_t> FreeBytes(std::filesystem::path folder) {
+    std::error_code error;
+    while (folder.has_relative_path() && !std::filesystem::exists(folder, error)) {
+        folder = folder.parent_path();  // It is only created for the first recording.
+    }
+    const std::filesystem::space_info disk = std::filesystem::space(folder, error);
+    return error ? std::nullopt : std::optional<std::uint64_t>(disk.available);
+}
 
 }  // namespace
 
@@ -96,38 +107,32 @@ void Recorder::Announce(const Event& event) {
 
 void Recorder::Handle(const Event& event) {
     if (session_) {
-        Save("Could not save control log", [&](Session& session) { session.AddEvent(event); });
+        Save("Could not save the controls", [&](Session& session) { session.AddEvent(event); });
     } else {
         history_.push_back(event);
         if (history_.size() > kHistoryEvents) {
             history_.pop_front();
         }
     }
-    if (std::holds_alternative<UnlockIntent>(event.what)) {
-        StartDive(event.at, "unlock_pressed");
-    } else if (const auto* requested = std::get_if<MotorRequested>(&event.what)) {
-        gate_.Request(requested->generation, event.at, requested->locked);
-        if (requested->locked) {
-            FinishDive(event.at, "lock_pressed");
-        }
-    } else if (const auto* rejected = std::get_if<MotorRequestRejected>(&event.what)) {
-        // Even if the rover could not be locked, for example because the connection was just
-        // lost, the operator wanted to end the dive.
-        if (rejected->locked) {
-            gate_.Stop(event.at);
-            FinishDive(event.at, "lock_pressed");
-        }
+    // Without a connection the rover cannot report that its motors are locked. The operator
+    // still wanted to end the dive.
+    if (const auto* rejected = std::get_if<MotorRequestRejected>(&event.what); rejected && rejected->locked) {
+        FinishDive(event.at, "lock_pressed");
     }
 }
 
 void Recorder::Handle(const TelemetryRecord& record) {
     bool started_here = false;
+    bool locked_here = false;
     for (const TelemetrySample& sample : record.samples) {
-        if (sample.motors_locked && gate_.Report(record.generation, record.at, *sample.motors_locked)) {
-            started_here |= StartDive(record.at, "board_unlock");
+        if (!sample.motors_unlocked || motors_unlocked_ == sample.motors_unlocked) {
+            continue;  // The board repeats this all the time, also on a new connection.
         }
+        locked_here |= motors_unlocked_ == true;
+        motors_unlocked_ = sample.motors_unlocked;
+        started_here |= *motors_unlocked_ && StartDive(record.at, "board_unlock");
     }
-    Save("Could not write telemetry", [&](Session& session) {
+    Save("Could not save the rover's messages", [&](Session& session) {
         if (record.at < session.start()) {
             return;
         }
@@ -138,13 +143,16 @@ void Recorder::Handle(const TelemetryRecord& record) {
         }
         session.AddTelemetry(record.at, record.connection, record.bytes, record.samples);
     });
+    if (locked_here) {
+        FinishDive(record.at, "board_lock");
+    }
 }
 
 void Recorder::Handle(const VideoStream& video) {
     if (const auto* unit = std::get_if<VideoUnit>(&video.what)) {
-        Save("Saving video", [&](Session& session) { session.AddVideo(video.at, *unit); });
+        Save("Could not save the video", [&](Session& session) { session.AddVideo(video.at, *unit); });
     } else if (const auto* interrupted = std::get_if<VideoInterrupted>(&video.what)) {
-        Save("Saving camera interruption",
+        Save("Could not save the gap in the video",
              [&](Session& session) { session.InterruptVideo(video.at, interrupted->reason); });
     }
 }
@@ -154,7 +162,6 @@ void Recorder::Handle(const RecorderCommand& command) {
     if (std::holds_alternative<StartRecording>(command.what)) {
         StartDive(command.at, "manual");
     } else if (std::holds_alternative<StopRecording>(command.what)) {
-        gate_.Stop(command.at);
         FinishDive(command.at, "manual");
     } else if (const auto* mark = std::get_if<AddMark>(&command.what)) {
         // A click on an outdated picture must not mark the next dive.
@@ -187,14 +194,14 @@ bool Recorder::StartDive(Time at, const std::string& reason) {
                                                             .dag = dag_,
                                                             .events_before_start = kHistoryEvents});
     } catch (const std::exception& error) {
-        view_.error = std::format("Could not start recording · {}", error.what());
+        view_.error = std::format("The recording could not start: {}", error.what());
         return false;
     }
     history_.push_back({at, RecordingPath{.directory = session_->folder().string(), .reason = reason}});
     new_events_.Publish(history_.back());
     history_.push_back({at, RecordingStarted{reason}});
     new_events_.Publish(history_.back());
-    Save("Could not save control log", [&](Session& session) {
+    Save("Could not save the controls", [&](Session& session) {
         for (const Event& event : std::exchange(history_, {})) {
             session.AddEvent(event);
         }
@@ -212,19 +219,19 @@ void Recorder::FinishDive(Time requested, const std::string& reason, const std::
     if (error) {
         session_->AddError(*error);
     }
-    RecorderState::Saved result{.directory = session_->folder(), .detail = "", .needs_review = true};
+    RecorderState::Saved result{.directory = session_->folder()};
     const Event stopped{end,
                         RecordingStopped{.reason = reason, .requested_host_us = requested.count(), .error = error}};
     new_events_.Publish(stopped);
     try {
         session_->AddEvent(stopped);
     } catch (const std::exception& failure) {
-        session_->AddError(std::format("Could not save control log · {}", failure.what()));
+        session_->AddError(std::format("Could not save the controls: {}", failure.what()));
     }
     try {
         result = session_->Finish(end);
     } catch (const std::exception& failure) {
-        result.detail = std::format("Save failed · {}", failure.what());
+        result.problems = {std::format("Saving failed: {}", failure.what())};
     }
     view_.last = std::move(result);
     session_.reset();
@@ -238,11 +245,14 @@ void Recorder::Save(std::string_view failure, Write write) {
     try {
         write(*session_);
     } catch (const std::exception& error) {
-        FinishDive(clock_.Now(), "write_error", std::format("{}: {}", failure, error.what()));
+        const std::string problem = std::format("{}: {}", failure, error.what());
+        FinishDive(clock_.Now(), "write_error", problem);
+        view_.error = "The recording has stopped. " + problem;
     }
 }
 
 void Recorder::PublishState(Time now) {
+    view_.free_bytes = FreeBytes(view_.folder);
     view_.active.reset();
     if (session_) {
         view_.active = session_->View(now);

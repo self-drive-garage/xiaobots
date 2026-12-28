@@ -4,6 +4,7 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <format>
 #include <limits>
 #include <numbers>
 #include <span>
@@ -84,6 +85,68 @@ v1::Vector Vector(const json& values) {
     return vector;
 }
 
+v1::Imu ImuFrom(const json& row) {
+    v1::Imu imu;
+    imu.set_source_time_us(row.at("source_time_us"));
+    *imu.mutable_acceleration_m_s2() = Vector(row.at("acceleration_m_s2"));
+    *imu.mutable_angular_velocity_rad_s() = Vector(row.at("angular_velocity_rad_s"));
+    *imu.mutable_magnetic_field_gauss() = Vector(row.at("magnetic_field_gauss"));
+    imu.set_abs_pressure_hpa(Number(row.at("abs_pressure_hpa")));
+    imu.set_temperature_c(Number(row.at("temperature_c")));
+    return imu;
+}
+
+v1::Attitude AttitudeFrom(const json& row) {
+    const json& angles = row.at("roll_pitch_yaw_rad");
+    v1::Attitude attitude;
+    attitude.set_roll_deg(Degrees(angles.at(0)));
+    attitude.set_pitch_deg(Degrees(angles.at(1)));
+    attitude.set_yaw_deg(Degrees(angles.at(2)));
+    return attitude;
+}
+
+v1::Depth DepthFrom(const json& row) {
+    v1::Depth depth;
+    depth.set_depth_m(Number(row.at("depth_m")));
+    depth.set_feels_water(Number(row.at("water_flag")));
+    return depth;
+}
+
+v1::Pressure PressureFrom(const json& row) {
+    v1::Pressure pressure;
+    pressure.set_absolute_pressure_kpa(Number(row.at("absolute_pressure_kpa")));
+    return pressure;
+}
+
+v1::Battery BatteryFrom(const json& row) {
+    v1::Battery battery;
+    battery.set_volts(Number(row.at("battery_volts")));
+    battery.set_amps(Number(row.at("battery_amps")));
+    battery.set_percent(Number(row.at("battery_percent")));
+    return battery;
+}
+
+v1::Motor MotorFrom(const json& row) {
+    v1::Motor motor;
+    motor.set_rpm(row.at("rpm_c"));
+    motor.set_amps_candidate(Number(row.at("amps_candidate")));
+    return motor;
+}
+
+v1::Status StatusFrom(const json& row) {
+    v1::Status status;
+    status.set_motors(row.at("motors_unlocked") == true ? "unlocked" : "locked");
+    status.set_light_percent(row.value("light_percent", 0U));
+    return status;
+}
+
+v1::Mode ModeFrom(const json& row) {
+    v1::Mode mode;
+    mode.set_speed_gear(row.value("speed_gear", ""));
+    mode.set_depth_hold(row.at("depth_hold"));
+    return mode;
+}
+
 /// The full travel of a stick is 1000.
 v1::Sticks Sticks(int forward, int right, int up) {
     v1::Sticks sticks;
@@ -109,7 +172,7 @@ Level LevelOf(const Event& event) {
     if (IsOneOf<TelemetryConnectionError, ControlTransportError>(event) || (stopped != nullptr && stopped->error)) {
         return Level::ERROR;
     }
-    if (IsOneOf<TelemetryStale, MotorRequestRejected, VideoWarning, ControlLogOverflow>(event)) {
+    if (IsOneOf<TelemetryStale, MotorRequestRejected, MotorRequestFailed, VideoWarning, ControlLogOverflow>(event)) {
         return Level::WARNING;
     }
     return Level::INFO;
@@ -172,38 +235,29 @@ void Topics::Add(const TelemetryRecord& record) {
         if (row.at("sysid") != mavlink::kBoard.system || row.at("compid") != mavlink::kBoard.component) {
             continue;
         }
+        const auto publish = [&](std::string topic, const auto& message) {
+            Publish(std::move(topic), record.at, Encode(message));
+        };
         if (sample.type == "HIGHRES_IMU") {
-            v1::Imu imu;
-            imu.set_source_time_us(row.at("source_time_us"));
-            *imu.mutable_acceleration_m_s2() = Vector(row.at("acceleration_m_s2"));
-            *imu.mutable_angular_velocity_rad_s() = Vector(row.at("angular_velocity_rad_s"));
-            *imu.mutable_magnetic_field_gauss() = Vector(row.at("magnetic_field_gauss"));
-            imu.set_abs_pressure_hpa(Number(row.at("abs_pressure_hpa")));
-            imu.set_temperature_c(Number(row.at("temperature_c")));
-            Publish("/rover/imu", record.at, Encode(imu));
+            publish("/rover/imu", ImuFrom(row));
         } else if (sample.type == "ATTITUDE") {
-            const json& angles = row.at("roll_pitch_yaw_rad");
-            v1::Attitude attitude;
-            attitude.set_roll_deg(Degrees(angles.at(0)));
-            attitude.set_pitch_deg(Degrees(angles.at(1)));
-            attitude.set_yaw_deg(Degrees(angles.at(2)));
-            Publish("/rover/attitude", record.at, Encode(attitude));
+            publish("/rover/attitude", AttitudeFrom(row));
         } else if (sample.type == "LOCAL_POSITION_NED") {
-            v1::Position position;
-            *position.mutable_ned_position_m() = Vector(row.at("ned_position_m"));
-            *position.mutable_ned_velocity_m_s() = Vector(row.at("ned_velocity_m_s"));
-            Publish("/rover/position", record.at, Encode(position));
+            publish("/rover/depth", DepthFrom(row));
         } else if (sample.type == "ALTITUDE") {
-            v1::Pressure pressure;
-            pressure.set_absolute_pressure_kpa_candidate(Number(row.at("absolute_pressure_kpa_candidate")));
-            Publish("/rover/pressure", record.at, Encode(pressure));
-        } else if (sample.type == "ESC_INFO" && row.contains("rpm_c")) {
-            v1::Motor motor;
-            motor.set_rpm(row.at("rpm_c"));
-            Publish("/rover/motor_" + row.at("esc_index").dump(), record.at, Encode(motor));
+            publish("/rover/pressure", PressureFrom(row));
+        } else if (sample.type == "SYS_STATUS") {
+            publish("/rover/battery", BatteryFrom(row));
+        } else if (sample.type == "ESC_INFO" && row.contains("esc_index")) {
+            const std::string_view motor = kMotorNames.at(row.at("esc_index").get<std::size_t>());
+            publish(std::format("/rover/motor/{}", motor), MotorFrom(row));
+        } else if (sample.type == "PV_STATUS" && row.contains("motors_unlocked")) {
+            publish("/rover/status", StatusFrom(row));
+        } else if (sample.type == "HEARTBEAT") {
+            publish("/rover/mode", ModeFrom(row));
         } else if (sample.type == "MANUAL_CONTROL" && row.at("board_echo") == true) {
-            const json& axes = row.at("wire_axes");
-            Publish("/sticks/echoed", record.at, Encode(Sticks(axes.at("z"), axes.at("y"), axes.at("x"))));
+            const json& motion = row.at("motion");
+            publish("/sticks/echoed", Sticks(motion.at("forward"), motion.at("right"), motion.at("up")));
         }
     }
 }
@@ -224,14 +278,15 @@ void Topics::Add(const Event& event) {
 void Topics::Add(const HelmState& helm) {
     if (helm.sent && last_sticks_ != helm.sent->at) {
         last_sticks_ = helm.sent->at;
-        const auto& axes = helm.sent->axes;
-        Publish("/sticks/sent", helm.sent->at, Encode(Sticks(axes[2], axes[1], axes[0])));
+        const Motion& motion = helm.sent->motion;
+        Publish("/sticks/sent", helm.sent->at, Encode(Sticks(motion.forward, motion.right, motion.up)));
     }
     v1::Helm state;
-    state.set_motors(helm.motors.label);
-    state.set_pilot_enabled(helm.enabled);
-    state.set_policy_enabled(helm.assist_on);
+    state.set_steering(helm.steering);
+    state.set_paused(helm.paused);
+    state.set_policy_on(helm.assist_on);
     state.set_stick_strength_percent(helm.strength_percent);
+    state.set_speed_gear(Name(helm.gear.chosen));
     state.set_light_on(helm.light.on);
     TopicMessage message = Encode(state);
     if (message.data != last_helm_ || helm.at >= next_helm_) {

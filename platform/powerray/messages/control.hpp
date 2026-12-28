@@ -16,24 +16,14 @@ namespace xiaobots::powerray {
 
 // ---- Estimates and policies -------------------------------------------------------------
 
-/// Short-term heading from the gyro. It has no absolute reference and drifts slowly.
+/// The rover's heading, worked out by its own board. Nobody has checked yet where its zero
+/// points to.
 struct HeadingEstimate {
     Time at{};
-    bool calibrated = false;  // the gyro's resting error is known
     bool valid = false;       // yaw and rate can be used
     std::uint64_t epoch = 0;  // changes when older yaw values can no longer be compared
-    float yaw_deg = 0.0F;     // positive is to the right
+    float yaw_deg = 0.0F;     // from -180 to 180, more is to the right
     float rate_deg_s = 0.0F;
-};
-
-/// A motion command in thousandths of full stick travel. Positive is forward, turning
-/// right and rising.
-struct Motion {
-    std::int16_t forward = 0;
-    std::int16_t right = 0;
-    std::int16_t up = 0;
-
-    bool operator==(const Motion&) const = default;
 };
 
 /// What a policy would like the rover to do. A policy never talks to the rover: the helm
@@ -50,8 +40,9 @@ struct MotionProposal {
     bool operator==(const MotionProposal&) const = default;
 };
 
-/// The helm ignores a proposal that is older than this.
-inline constexpr Time kProposalFresh = std::chrono::milliseconds(350);
+/// The helm ignores a proposal that is older than this. The rover reports its heading five
+/// times a second, and one or two reports in a hundred come later than this.
+inline constexpr Time kProposalFresh = std::chrono::milliseconds(500);
 
 // ---- Commands from the operator ------------------------------------------------------------
 
@@ -64,21 +55,34 @@ struct Axes {
     bool operator==(const Axes&) const = default;
 };
 
-// Commands carry the generation that was on the screen, so that a click on an outdated
-// picture does nothing.
-struct EnablePilot {
+// Commands that make the rover do something carry the generation that was on the screen, so
+// that a click on an outdated picture does nothing. Stopping always works.
+
+/// Takes the sticks, sets the speed gear and asks the rover to unlock its motors.
+struct StartDive {
     std::uint64_t generation = 0;
 };
-struct ReleasePilot {};
-/// Sent all the time while piloting. If it stops coming, the rover stops.
+/// Centers the sticks, gives them back and asks the rover to lock its motors.
+struct EndDive {};
+/// Centers the sticks and switches the policy off. The laptop keeps the sticks, so the next
+/// key moves the rover again.
+struct StopMoving {};
+/// Gives the sticks back to the handset. The motors stay as they are.
+struct HandOver {};
+/// Sent all the time. If it stops coming, the sticks are centered until it comes again.
 struct PilotInput {
     Time at{};  // when the keys were read
     std::uint64_t generation = 0;
     Axes axes;
     bool all_released = false;
+    /// Why the keys do not count at the moment, such as "another window is in front".
+    std::string paused;
 };
 struct SetStickStrength {
     int percent = 0;
+};
+struct SetSpeedGear {
+    SpeedGear gear{};
 };
 struct SetAssist {
     std::uint64_t generation = 0;
@@ -87,35 +91,30 @@ struct SetAssist {
 struct SetAssistLimit {
     int percent = 0;
 };
-struct RequestMotors {
-    std::uint64_t generation = 0;
-    bool locked = true;
-};
 struct RequestLight {
     std::uint64_t generation = 0;
     bool on = false;
 };
 
-using HelmCommand = std::variant<EnablePilot, ReleasePilot, PilotInput, SetStickStrength, SetAssist, SetAssistLimit,
-                                 RequestMotors, RequestLight>;
+using HelmCommand = std::variant<StartDive, EndDive, StopMoving, HandOver, PilotInput, SetStickStrength, SetSpeedGear,
+                                 SetAssist, SetAssistLimit, RequestLight>;
 
 // ---- The helm --------------------------------------------------------------------------------
 
-inline constexpr std::array kStickStrengths = {25, 50, 75};
+inline constexpr std::array kStickStrengths = {25, 50, 75, 100};
+inline constexpr int kUsualStrength = 75;
 inline constexpr std::array kAssistLimits = {15, 25, 50, 75};
 
-struct MotorView {
-    std::string label = "Offline";
-    std::string note;
-    std::string waiting_hint;
-    bool motion_permitted = false;
-    bool pending = false;
-    std::optional<bool> locked;
-    std::optional<Report<bool>> in_water;
-    bool can_lock = false;
-    bool can_unlock = false;
+/// What the rover was asked to do with its motors and has not done yet.
+enum class MotorRequest : std::uint8_t { kNone, kUnlock, kLock };
 
-    bool operator==(const MotorView&) const = default;
+/// The speed gear that the operator wants. The rover's own report is in RoverState.
+struct GearView {
+    SpeedGear chosen = SpeedGear::kMedium;
+    bool waiting = false;  // it was sent, and the rover does not report it yet
+    bool ignored = false;  // it was sent several times, and the rover still reports another one
+
+    bool operator==(const GearView&) const = default;
 };
 
 struct LightView {
@@ -126,24 +125,29 @@ struct LightView {
     bool operator==(const LightView&) const = default;
 };
 
-/// A refused command, for the operator.
-struct HelmRefusal {
-    std::uint64_t generation = 0;
-    std::string text;
-};
-
+/// What the laptop does with the rover. Whether the motors are unlocked is in RoverState:
+/// only the rover knows that.
 struct HelmState {
     Time at{};
     std::uint64_t generation = 0;
-    MotorView motors;
-    LightView light;
 
-    // The laptop pilot.
-    bool can_enable = false;
-    bool enabled = false;
+    bool can_start = false;  // the rover is there, and the laptop does not have the sticks
+    /// The laptop has the sticks. It sends them all the time, centered or not.
+    bool steering = false;
+    /// The motors are on too, so that the keys move the rover.
     bool can_move = false;
+    std::string paused;  // why the keys do not count at the moment, or empty
+    MotorRequest motor_request = MotorRequest::kNone;
+    /// The rover is silent. When it was last heard, its motors were on or about to start.
+    bool motors_may_be_on = false;
+    /// Why the last start or lock did not work, or why the laptop lost the sticks. In words
+    /// for the operator, and empty when all is well.
+    std::string problem;
+
     Axes axes;
-    int strength_percent = kStickStrengths.front();
+    int strength_percent = kUsualStrength;
+    GearView gear;
+    LightView light;
 
     // The policy. `engagement` is not 0 exactly while the helm wants proposals; it changes
     // every time the operator hands over, so that a policy starts afresh.
@@ -155,10 +159,6 @@ struct HelmState {
     std::string assist_status;
 
     std::optional<StickReport> sent;
-    std::optional<StickReport> last_directional_sent;
-
-    std::optional<HelmRefusal> pilot_refusal;
-    std::optional<HelmRefusal> motor_refusal;
 };
 
 }  // namespace xiaobots::powerray

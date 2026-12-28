@@ -1,10 +1,10 @@
 #include "platform/powerray/rover/telemetry_decoder.hpp"
 
-#include <array>
 #include <chrono>
 #include <limits>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -80,236 +80,259 @@ TEST_F(TelemetryDecoderTest, KeepsUnknownAxesAsNullAndNeverJoinsTwoConnections) 
     EXPECT_FALSE(record.samples[0].fresh_imu_us.has_value());
 }
 
-TEST_F(TelemetryDecoderTest, ReadsBoardEventsFromARealDive) {
-    Decode(Hex("fe099402010000000000020c010303d543"), 100);
-    EXPECT_EQ(board().heartbeat, Time(100));
-    EXPECT_EQ(board().locked, std::nullopt);
+TEST_F(TelemetryDecoderTest, ReadsTheRealLockState) {
+    const Bytes locked = Hex("fe153702019600c0002015160500e5eb4c3f0000000000000000002433");
+    const Bytes unlocked = Hex("fe158b02019600a400207b4e0708b00000000000000001000000005e6b");
+    EXPECT_FALSE(board().motors_unlocked.has_value());
 
+    TelemetrySample sample = Decode(locked, 10).samples.at(0);
+    EXPECT_EQ(sample.row["motors_unlocked"], false);
+    EXPECT_EQ(sample.row["light_percent"], 0);
+    EXPECT_EQ(sample.motors_unlocked, false);
+    Decode(locked, 20);
+    EXPECT_EQ(board().motors_unlocked, (Report<bool>{false, Time(20)}));
+
+    sample = Decode(unlocked, 30).samples.at(0);
+    EXPECT_EQ(sample.row["motors_unlocked"], true);
+    EXPECT_EQ(sample.motors_unlocked, true);
+    EXPECT_EQ(board().motors_unlocked, (Report<bool>{true, Time(30)}));
+
+    // Only the board itself knows, and only 0 and 1 mean anything.
+    Decode(testing::PvStatus(false, 0, kOtherComponent), 40);
+    Decode(Damaged(testing::PvStatus(false), 20), 50);
+    Bytes nonsense(21);
+    nonsense[16] = 7;
+    EXPECT_FALSE(Decode(BoardFrame(Id::PvStatus, nonsense), 60).samples.at(0).row.contains("motors_unlocked"));
+    EXPECT_EQ(board().motors_unlocked, (Report<bool>{true, Time(30)}));
+
+    decoder.Connected(2);
+    EXPECT_FALSE(board().motors_unlocked.has_value());
+}
+
+TEST_F(TelemetryDecoderTest, LosingTheSticksDoesNotLockTheMotors) {
+    Decode(testing::PvStatus(true), 100);
     const TelemetryRecord lost = Decode(
         Hex("fe33160201fd024d414e55414c20434f4e54524f4c204c4f53542028617420743d3734373138346d732900000000000000000000"
             "0000000000eee2"),
         200);
     EXPECT_EQ(lost.samples.at(0).row["text"], "MANUAL CONTROL LOST (at t=747184ms)");
-    EXPECT_EQ(lost.samples.at(0).row["thrusters_locked"], true);
-    EXPECT_EQ(lost.samples.at(0).motors_locked, true);
+    EXPECT_EQ(lost.samples.at(0).row["severity"], 2);
+    EXPECT_FALSE(lost.samples.at(0).motors_unlocked.has_value());
+    EXPECT_EQ(board().sticks_lost, (Report<bool>{true, Time(200)}));
+    EXPECT_EQ(board().motors_unlocked->value, true);
 
-    // "MANUAL CONTROL REGAINED" does not say that the motors are unlocked.
     Decode(
         Hex("fe332a0201fd064d414e55414c20434f4e54524f4c2052454741494e4544206166746572203838366d7300000000000000000000"
             "0000000000e392"),
         300);
-    EXPECT_EQ(board().locked, (Report<bool>{true, Time(200)}));
-
-    const TelemetryRecord dry = Decode(
-        Hex("fe332d0201fd024f5554204f4620574154455200000000000000000000000000000000000000000000000000000000000000000000"
-            "000000003ab2"),
-        400);
-    EXPECT_EQ(dry.samples.at(0).row["in_water"], false);
-    EXPECT_EQ(board().in_water, (Report<bool>{false, Time(400)}));
-    EXPECT_FALSE(board().rejection.has_value());
-
-    decoder.Connected(2);
-    EXPECT_EQ(decoder.state().generation, 2u);
-    EXPECT_FALSE(board().locked || board().in_water || board().heartbeat);
+    EXPECT_EQ(board().sticks_lost, (Report<bool>{false, Time(300)}));
+    // That was good news, so the last warning is still the one before.
+    EXPECT_EQ(board().warning, (Report<std::string>{"MANUAL CONTROL LOST", Time(200)}));
 }
 
-TEST_F(TelemetryDecoderTest, OnlyExactBoardTextsChangeTheMotorState) {
-    Decode(StatusText("ARM BOOT", {1, 1}), 1);
-    Decode(StatusText("ARM BOOT", kOtherComponent), 2);
-    Decode(Damaged(StatusText("ARM BOOT"), 30), 3);
-    Decode(StatusText("NOT ARM BOOT"), 4);
-    Decode(StatusText("ARM BOOT (at t=soon)"), 4);
-    EXPECT_FALSE(board().locked.has_value());
-    Decode(StatusText("ARM BOOT"), 5);
-    EXPECT_EQ(board().locked, (Report<bool>{false, Time(5)}));
+TEST_F(TelemetryDecoderTest, KnowsWhyTheRoverDidNotUnlock) {
+    const Bytes refused = Hex(
+        "fe33a20201fd024e4f5420494e544f205741544552000000000000000000000000000000000000000000000000000000000000000000"
+        "000000eeee");
+    Decode(StatusText("NOT INTO WATER", {1, 1}), 1);
+    Decode(StatusText("NOT INTO WATER", kOtherComponent), 2);
+    Decode(Damaged(refused, 30), 3);
+    Decode(StatusText("PROBABLY NOT INTO WATER"), 4);
+    EXPECT_FALSE(board().refusal || board().in_water);
+
+    EXPECT_EQ(Decode(refused, 5).samples.at(0).row["rejection_reason"], "NOT INTO WATER");
+    EXPECT_EQ(board().refusal, (Report<std::string>{"NOT INTO WATER", Time(5)}));
+    EXPECT_EQ(board().in_water, (Report<bool>{false, Time(5)}));
+    Decode(StatusText("NOT ACTIVATED"), 6);
+    EXPECT_EQ(board().refusal, (Report<std::string>{"NOT ACTIVATED", Time(6)}));
+
+    // When it unlocks after all, both are out of date.
+    Decode(testing::PvStatus(false), 7);
+    EXPECT_TRUE(board().refusal && board().in_water);
+    Decode(testing::PvStatus(true), 8);
+    EXPECT_FALSE(board().refusal || board().in_water);
+}
+
+TEST_F(TelemetryDecoderTest, ReplacesBytesThatAreNoAscii) {
+    const TelemetryRecord record = Decode(StatusText("LEAK \xc3\x28\xff!"), 1);
+    EXPECT_EQ(record.samples.at(0).row["text"], "LEAK ?(?!");
+    EXPECT_NO_THROW(record.samples.at(0).row.dump());
+    EXPECT_EQ(decoder.state().board.warning->value, "LEAK ?(?!");
+}
+
+TEST_F(TelemetryDecoderTest, ReadsDepthAndWaterWhereMavlinkHasAVelocity) {
+    const Bytes deep = Hex("fe1c8c020120776412004ccdea3f00000000000000005e5eb33d0000803f0d1d0040ed5d");
+    const Bytes no_water = Hex("fe1c31020120263410007d286f3d000000000000000000000000000000001484893df8f8");
+    // The flag can be late, so "no water" means nothing before there was some.
+    Decode(no_water, 10);
     EXPECT_FALSE(board().in_water.has_value());
+    EXPECT_NEAR(board().depth_m->value, 0.067, 0.001);
 
-    Decode(StatusText("NOT INTO WATER"), 6);
-    EXPECT_EQ(board().rejection, (Report<std::string>{"NOT INTO WATER", Time(6)}));
-    EXPECT_EQ(board().in_water, (Report<bool>{false, Time(6)}));
-    Decode(StatusText("NOT ACTIVATED"), 7);
-    EXPECT_EQ(board().rejection, (Report<std::string>{"NOT ACTIVATED", Time(7)}));
-    EXPECT_EQ(board().locked, (Report<bool>{false, Time(5)}));
+    const nlohmann::json row = Decode(deep, 20).samples.at(0).row;
+    EXPECT_NEAR(row["depth_m"].get<double>(), 2.0018, 0.0001);
+    EXPECT_EQ(row["water_flag"], 1.0);
+    EXPECT_FALSE(row.contains("ned_velocity_m_s"));
+    EXPECT_EQ(board().depth_m->at, Time(20));
+    EXPECT_EQ(board().in_water, (Report<bool>{true, Time(20)}));
+
+    // The text comes first when the rover surfaces. The flag must not take it back.
+    Decode(StatusText("OUT OF WATER"), 30);
+    Decode(deep, 31);
+    EXPECT_EQ(board().in_water, (Report<bool>{false, Time(30)}));
+    Decode(no_water, 40);
+    Decode(deep, 50);
+    EXPECT_EQ(board().in_water, (Report<bool>{true, Time(50)}));
+    Decode(no_water, 60);
+    EXPECT_EQ(board().in_water, (Report<bool>{false, Time(60)}));
+
+    Decode(testing::DepthReport(9.0F, true, kOtherComponent), 70);
+    EXPECT_EQ(board().depth_m->at, Time(60));
+    // At two meters the pressure is 20 kPa higher than that of the air.
+    const Bytes pressure = Hex("fe208402018d3178d54700000000000000007c5efb3f00000000948c154a371cf0427c5efb3fe968");
+    EXPECT_NEAR(Decode(pressure, 80).samples.at(0).row["absolute_pressure_kpa"].get<double>(), 120.055, 0.001);
 }
 
-TEST_F(TelemetryDecoderTest, AWetReportDoesNotUnlock) {
-    Decode(StatusText("OUT OF WATER"), 10);
-    Decode(StatusText("MANUAL CONTROL REGAINED"), 20);
-    Decode(StatusText("IN WATER", {1, 1}), 30);
-    EXPECT_EQ(board().in_water, (Report<bool>{false, Time(10)}));
-    Decode(StatusText("IN WATER"), 40);
-    EXPECT_EQ(board().in_water, (Report<bool>{true, Time(40)}));
-    EXPECT_EQ(board().motor_stop, Time(10));
-    EXPECT_FALSE(board().locked.has_value());
-    EXPECT_EQ(decoder.state().stop_events, 1u);
+TEST_F(TelemetryDecoderTest, ReadsTheBatteryAndKeepsUnknownValuesUnknown) {
+    const nlohmann::json row =
+        Decode(Hex("fe1f960201010000000000000000000000000000f83f87000000000000000000000000005d7d46"), 10)
+            .samples.at(0)
+            .row;
+    EXPECT_EQ(row["battery_volts"], 16.376);
+    EXPECT_EQ(row["battery_amps"], 1.35);
+    EXPECT_EQ(row["battery_percent"], 93);
+    EXPECT_EQ(board().battery, (Report<Battery>{{.volts = 16.376, .amps = 1.35, .percent = 93}, Time(10)}));
+
+    Bytes unknown(31);
+    unknown[14] = unknown[15] = 0xff;
+    unknown[16] = unknown[17] = 0xff;
+    unknown[30] = 0xff;
+    Decode(BoardFrame(Id::SysStatus, unknown, kOtherComponent), 20);
+    EXPECT_EQ(board().battery->at, Time(10));
+    EXPECT_TRUE(Decode(BoardFrame(Id::SysStatus, unknown), 30).samples.at(0).row["battery_volts"].is_null());
+    EXPECT_EQ(board().battery, (Report<Battery>{{}, Time(30)}));
 }
 
-TEST_F(TelemetryDecoderTest, ACommandEchoOnlyInvalidatesTheOppositeReport) {
-    const Bytes unlock = testing::MotorCommand(mavlink::kUnlockCommand);
-    const Bytes lock = testing::MotorCommand(mavlink::kLockCommand);
-    Decode(unlock, 100);
-    EXPECT_FALSE(board().locked.has_value());
+TEST_F(TelemetryDecoderTest, ReadsTheGearAndDepthHoldFromTheHeartbeat) {
+    const Bytes high_on = Hex("fe093f02010002000000020c010303a754");
+    const Bytes low_off = Hex("fe093602010000000000020c000303db81");
+    EXPECT_FALSE(board().speed_gear || board().depth_hold);
+    TelemetrySample sample = Decode(high_on, 10).samples.at(0);
+    EXPECT_EQ(sample.row["depth_hold"], true);
+    EXPECT_EQ(sample.row["speed_gear"], "high");
+    EXPECT_EQ(sample.speed_gear, SpeedGear::kHigh);
+    Decode(high_on, 15);
+    EXPECT_EQ(board().heartbeat, Time(15));
 
-    Decode(StatusText("ARM BOOT"), 200);
-    Decode(unlock, 210);
-    Decode(testing::MotorCommand(mavlink::kLockCommand, mavlink::kLaptop), 220);
-    Decode(testing::MotorCommand(mavlink::kLockCommand, {2, 190}), 230);
-    EXPECT_TRUE(Decode(Damaged(lock, 8), 240).samples.empty());
-    // An unrelated command from a real dive.
-    const TelemetryRecord other = Decode(Hex("fe02500201a00400c714"), 250);
-    EXPECT_EQ(other.samples.at(0).row["command"], 4);
-    EXPECT_EQ(other.samples.at(0).row["board_echo"], true);
-    EXPECT_EQ(board().locked, (Report<bool>{false, Time(200)}));
+    EXPECT_TRUE(Decode(Damaged(low_off, 16), 20).samples.empty());
+    const TelemetryRecord laptop = Decode(testing::Heartbeat(SpeedGear::kLow, mavlink::kLaptop), 30);
+    EXPECT_FALSE(laptop.samples.at(0).row.contains("depth_hold"));
+    EXPECT_EQ(board().speed_gear, (Report<SpeedGear>{SpeedGear::kHigh, Time(15)}));
+    EXPECT_EQ(board().depth_hold, true);
 
-    EXPECT_EQ(Decode(lock, 260).samples.at(0).row["prior_lock_report_invalidated"], true);
-    EXPECT_FALSE(board().locked.has_value());
-
-    Decode(StatusText("MANUAL CONTROL LOST"), 300);
-    Decode(lock, 310);
-    EXPECT_EQ(board().locked, (Report<bool>{true, Time(300)}));
-    Decode(unlock, 320);
-    EXPECT_FALSE(board().locked.has_value());
+    sample = Decode(low_off, 40).samples.at(0);
+    EXPECT_EQ(sample.speed_gear, SpeedGear::kLow);
+    EXPECT_EQ(board().depth_hold, false);
+    // Only the lowest bit counts for depth hold, and a fourth gear is not known.
+    const nlohmann::json row = Decode(BoardFrame(Id::Heartbeat, {3, 0, 0, 0, 2, 12, 0x80, 3, 3}), 50).samples.at(0).row;
+    EXPECT_EQ(row["depth_hold"], false);
+    EXPECT_EQ(row["custom_mode"], 3);
+    EXPECT_FALSE(row.contains("speed_gear"));
+    EXPECT_FALSE(board().speed_gear.has_value());
 }
 
-TEST_F(TelemetryDecoderTest, CenteredEchoesMustBeContinuousAndFromTheBoard) {
+TEST_F(TelemetryDecoderTest, OnlyTheBoardsOwnStickMessagesAreEchoes) {
     Decode(testing::Sticks({}, 0, 2, mavlink::kLaptop), 10);
-    Decode(Damaged(testing::Sticks({}), 18), 20);
+    Decode(testing::Sticks({}, 0, /*target=*/1), 20);
+    EXPECT_TRUE(Decode(Damaged(testing::Sticks({}), 18), 30).samples.empty());
     EXPECT_FALSE(board().stick_echo.has_value());
 
-    const Bytes centered = Hex("fe0b620201450000000000000000000002ea26");
-    Decode(Hex("fe0b2502014502010000000000000000028155"), 90);
-    EXPECT_EQ(board().last_directional_echo->axes, (std::array<std::int16_t, 4>{258, 0, 0, 0}));
-    Decode(centered, 100);
-    Decode(centered, 200);
-    EXPECT_EQ(board().echo_centered_since, Time(100));
-    Decode(centered, 700'000);
-    EXPECT_EQ(board().echo_centered_since, Time(700'000));
+    const nlohmann::json row = Decode(Hex("fe0b2502014502010000000000000000028155"), 40).samples.at(0).row;
+    EXPECT_EQ(row["board_echo"], true);
+    EXPECT_EQ(row["wire_axes"], (nlohmann::json{{"x", 258}, {"y", 0}, {"z", 0}, {"r", 0}}));
+    EXPECT_EQ(board().stick_echo, (StickReport{.at = Time(40), .motion = {.forward = 258}}));
+    Decode(Hex("fe0b620201450000000000000000000002ea26"), 50);
+    EXPECT_EQ(board().stick_echo, (StickReport{.at = Time(50)}));
 
-    Decode(testing::Sticks({}, 0, /*target=*/1), 710'000);
-    EXPECT_FALSE(board().echo_centered_since.has_value());
-    EXPECT_EQ(board().stick_echo->at, Time(700'000));
-
-    Decode(centered, 720'000);
-    Decode(testing::Sticks({}, /*buttons=*/1), 730'000);
-    EXPECT_FALSE(board().echo_centered_since.has_value());
-
-    Decode(centered, 740'000);
-    Decode(StatusText("OUT OF WATER"), 750'000);
-    EXPECT_FALSE(board().echo_centered_since.has_value());
-
-    Decode(centered, 760'000);
-    Decode(testing::Sticks({0, 0, 0, -250}), 770'000);
-    EXPECT_EQ(board().last_directional_echo->axes, (std::array<std::int16_t, 4>{0, 0, 0, -250}));
-    EXPECT_FALSE(board().echo_centered_since.has_value());
-
-    decoder.Connected(2);
-    EXPECT_FALSE(board().stick_echo || board().last_directional_echo);
+    // An unrelated command from a real dive.
+    const nlohmann::json command = Decode(Hex("fe02500201a00400c714"), 60).samples.at(0).row;
+    EXPECT_EQ(command["command"], 4);
+    EXPECT_EQ(command["board_echo"], true);
 }
 
-TEST_F(TelemetryDecoderTest, RollNeedsAValidBoardAttitude) {
-    Decode(Hex("fe1c8402011e01ab02001a154dbe95ea8a3d4940333fecd2eabd8a378abc3b66873d8c9a"), 10);
-    ASSERT_TRUE(board().roll_rad.has_value());
-    EXPECT_NEAR(board().roll_rad->value, -0.20027581, 1e-7);
-    const std::optional<Report<float>> measured = board().roll_rad;
+TEST_F(TelemetryDecoderTest, ReadsHowTheRoverLiesInTheWater) {
+    // Diving forward, with the nose 23 degrees down and turning left.
+    Decode(Hex("fe1ca802011e1add1100567418bea7c1cdbe75c6d63f835981bfe2ad6ebf1fdb5cbe897a"), 10);
+    ASSERT_TRUE(board().attitude.has_value());
+    const Attitude& measured = board().attitude->value;
+    EXPECT_NEAR(measured.roll_rad, -0.1489, 0.0001);
+    EXPECT_NEAR(measured.pitch_rad, -0.4019, 0.0001);
+    EXPECT_NEAR(measured.yaw_rad, 1.6779, 0.0001);
+    EXPECT_NEAR(measured.yaw_rate_rad_s, -0.2157, 0.0001);
 
-    const auto attitude = [](float roll) {
-        Bytes payload(4);
-        AppendLittleEndian(payload, roll);
-        payload.resize(28);
-        return payload;
-    };
-    Decode(BoardFrame(Id::Attitude, attitude(0.5F), kOtherComponent), 20);
-    Decode(BoardFrame(Id::LocalPositionNed, attitude(0.5F)), 30);
-    EXPECT_TRUE(Decode(Damaged(BoardFrame(Id::Attitude, attitude(0.5F)), 10), 40).samples.empty());
-    EXPECT_EQ(board().roll_rad, measured);
+    Decode(testing::AttitudeReport({.roll_rad = 0.5F}, 0, kOtherComponent), 20);
+    EXPECT_TRUE(Decode(Damaged(testing::AttitudeReport({.roll_rad = 0.5F}), 10), 30).samples.empty());
+    EXPECT_EQ(board().attitude->at, Time(10));
 
-    Decode(BoardFrame(Id::Attitude, attitude(std::numeric_limits<float>::quiet_NaN())), 50);
-    EXPECT_FALSE(board().roll_rad.has_value());
-    Decode(BoardFrame(Id::Attitude, attitude(0.0F)), 60);
-    EXPECT_EQ(board().roll_rad, (Report<float>{0.0F, Time(60)}));
-    decoder.Connected(2);
-    EXPECT_FALSE(board().roll_rad.has_value());
-}
+    Decode(testing::AttitudeReport({.yaw_rad = std::numeric_limits<float>::quiet_NaN()}), 40);
+    EXPECT_FALSE(board().attitude.has_value());
 
-TEST_F(TelemetryDecoderTest, DepthHoldFollowsTheBoardHeartbeat) {
-    const Bytes on = Hex("fe093f02010002000000020c010303a754");
-    const Bytes off = Hex("fe09fe02010000000000020c00030309ab");
-    EXPECT_FALSE(board().depth_hold.has_value());
-    EXPECT_EQ(Decode(on, 10).samples.at(0).row["depth_hold"], true);
-    EXPECT_TRUE(Decode(Damaged(off, 16), 20).samples.empty());
-    const TelemetryRecord laptop = Decode(testing::Heartbeat(false, mavlink::kLaptop), 30);
-    EXPECT_FALSE(laptop.samples.at(0).row.contains("depth_hold"));
-    EXPECT_EQ(board().depth_hold, true);
-    EXPECT_EQ(board().heartbeat, Time(10));
-
-    // Only the lowest bit counts.
-    Bytes other_bits(9);
-    other_bits[6] = 0x80;
-    EXPECT_EQ(Decode(BoardFrame(Id::Heartbeat, other_bits), 40).samples.at(0).row["depth_hold"], false);
-    EXPECT_EQ(Decode(off, 50).samples.at(0).row["depth_hold"], false);
-    EXPECT_EQ(board().heartbeat, Time(50));
-    decoder.Connected(2);
-    EXPECT_FALSE(board().depth_hold || board().heartbeat);
+    const std::vector<AttitudeSample> samples = decoder.TakeAttitude();
+    ASSERT_EQ(samples.size(), 1u);
+    EXPECT_EQ(samples[0].source_ms, 1'170'714u);
+    EXPECT_EQ(samples[0].generation, 1u);
+    EXPECT_TRUE(decoder.TakeAttitude().empty());
 }
 
 TEST_F(TelemetryDecoderTest, MotorSpeedsKeepZeroAndTheirChannel) {
-    const Bytes real =
+    const Bytes at_rest =
         Hex("fe2817020198000080410000000000000000b90e0000000000000000000000000000070200000000c60000000100e70b");
-    const TelemetryRecord record = Decode(real, 100);
-    EXPECT_EQ(record.samples.at(0).row["type"], "ESC_INFO");
-    EXPECT_EQ(record.samples.at(0).row["rpm_c"], 0);
-    EXPECT_EQ(record.samples.at(0).row["esc_index"], 1);
-    EXPECT_EQ(board().motor_rpm[1], (Report<std::uint16_t>{0, Time(100)}));
+    const Bytes running =
+        Hex("fe2883020198000080410000803f0000a0406c0f00000000000000000000000000008a275522f843c4000000020086b0");
+    nlohmann::json row = Decode(at_rest, 100).samples.at(0).row;
+    EXPECT_EQ(row["type"], "ESC_INFO");
+    EXPECT_EQ(row["rpm_c"], 0);
+    EXPECT_EQ(row["esc_index"], 1);
+    EXPECT_EQ(row["volts"], 16.0);
+    EXPECT_EQ(board().motors[1], (Report<MotorReadout>{{.rpm = 0, .amps_candidate = 0.0F}, Time(100)}));
 
-    const auto esc = [](std::uint8_t index, mavlink::Sender sender) {
-        Bytes payload(40);
-        payload[32] = 0x40;  // 40,000 rpm
-        payload[33] = 0x9c;
-        payload[38] = index;
-        return BoardFrame(Id::EscInfo, payload, sender);
-    };
-    EXPECT_TRUE(Decode(Damaged(real, 38), 110).samples.empty());
-    Decode(esc(2, mavlink::kBoard), 120);
-    Decode(esc(2, {3, 1}), 130);
-    Decode(esc(3, mavlink::kBoard), 140);
-    EXPECT_FALSE(board().motor_rpm[0].has_value());
-    EXPECT_EQ(board().motor_rpm[1], (Report<std::uint16_t>{0, Time(100)}));
-    EXPECT_EQ(board().motor_rpm[2], (Report<std::uint16_t>{40'000, Time(120)}));
+    row = Decode(running, 110).samples.at(0).row;
+    EXPECT_EQ(row["rpm_c"], 17'400);
+    EXPECT_EQ(row["amps_candidate"], 5.0);
+    EXPECT_EQ(board().motors[2], (Report<MotorReadout>{{.rpm = 17'400, .amps_candidate = 5.0F}, Time(110)}));
+
+    Bytes fourth(40);
+    fourth[38] = 3;
+    Decode(BoardFrame(Id::EscInfo, fourth), 120);
+    Decode(BoardFrame(Id::EscInfo, Bytes(40), {3, 1}), 130);
+    EXPECT_TRUE(Decode(Damaged(at_rest, 38), 140).samples.empty());
+    EXPECT_FALSE(board().motors[0].has_value());
     decoder.Connected(2);
-    EXPECT_FALSE(board().motor_rpm[1].has_value());
+    EXPECT_FALSE(board().motors[1].has_value());
 }
 
 TEST_F(TelemetryDecoderTest, LightPercentMustBeAPercentFromTheBoard) {
-    const auto light = [](std::uint8_t percent, mavlink::Sender sender = mavlink::kBoard) {
-        Bytes payload(21);
-        payload[14] = percent;
-        return BoardFrame(Id::PvStatus, payload, sender);
-    };
-    Decode(light(15, kOtherComponent), 10);
-    Decode(Damaged(light(15), 20), 20);
+    Decode(testing::PvStatus(false, 15, kOtherComponent), 10);
     EXPECT_FALSE(board().light_percent.has_value());
-    EXPECT_EQ(Decode(light(15), 40).samples.at(0).row["light_percent"], 15);
-    Decode(light(101), 50);
+    EXPECT_EQ(Decode(testing::PvStatus(false, 15), 40).samples.at(0).row["light_percent"], 15);
+    Decode(testing::PvStatus(false, 101), 50);
     EXPECT_EQ(board().light_percent, (Report<int>{15, Time(40)}));
-    decoder.Connected(2);
-    EXPECT_FALSE(board().light_percent.has_value());
 }
 
 TEST_F(TelemetryDecoderTest, ARecordCarriesTheEarlierReadsOfItsFirstMessage) {
-    const Bytes lost = StatusText("MANUAL CONTROL LOST");
-    const Bytes arm = StatusText("ARM BOOT");
-    Bytes first = lost;
-    first.insert(first.end(), arm.begin(), arm.begin() + 4);
+    const Bytes before = testing::PvStatus(false);
+    const Bytes split = testing::PvStatus(true);
+    Bytes first = before;
+    first.insert(first.end(), split.begin(), split.begin() + 4);
     EXPECT_TRUE(Decode(first, 10).unfinished.empty());
-    Decode(Bytes(arm.begin() + 4, arm.begin() + 17), 20);
-    const TelemetryRecord record = Decode(Bytes(arm.begin() + 17, arm.end()), 30);
+    Decode(Bytes(split.begin() + 4, split.begin() + 17), 20);
+    const TelemetryRecord record = Decode(Bytes(split.begin() + 17, split.end()), 30);
     ASSERT_EQ(record.unfinished.size(), 2u);
     EXPECT_EQ(record.unfinished[0].at, Time(10));
-    EXPECT_EQ(record.unfinished[0].bytes, Bytes(arm.begin(), arm.begin() + 4));
+    EXPECT_EQ(record.unfinished[0].bytes, Bytes(split.begin(), split.begin() + 4));
     EXPECT_EQ(record.unfinished[1].at, Time(20));
-    EXPECT_EQ(record.unfinished[1].bytes, Bytes(arm.begin() + 4, arm.begin() + 17));
-    EXPECT_EQ(record.samples.at(0).row["text"], "ARM BOOT");
-    EXPECT_TRUE(Decode(lost, 40).unfinished.empty());
+    EXPECT_EQ(record.unfinished[1].bytes, Bytes(split.begin() + 4, split.begin() + 17));
+    EXPECT_EQ(record.samples.at(0).motors_unlocked, true);
+    EXPECT_TRUE(Decode(before, 40).unfinished.empty());
 }
 
 TEST_F(TelemetryDecoderTest, OldReportsAreForgottenWhenTheBoardGoesQuiet) {
@@ -323,10 +346,10 @@ TEST_F(TelemetryDecoderTest, OldReportsAreForgottenWhenTheBoardGoesQuiet) {
     }
     EXPECT_TRUE(Online(decoder.state(), 11'999ms));
     EXPECT_FALSE(Online(decoder.state(), 12s));  // Traffic, but no heartbeat for twelve.
-    Decode(StatusText("ARM BOOT"), 11'500'000);
+    Decode(testing::PvStatus(true), 11'500'000);
     Decode(Bytes{0xfe, 9}, 11'600'000);
     EXPECT_TRUE(decoder.ExpireStale(12s));
-    EXPECT_FALSE(board().locked.has_value());
+    EXPECT_FALSE(board().motors_unlocked.has_value());
     EXPECT_EQ(decoder.state().generation, 2u);
     EXPECT_TRUE(Decode(testing::Heartbeat(), 12'000'000).unfinished.empty());
     EXPECT_FALSE(decoder.ExpireStale(12s));

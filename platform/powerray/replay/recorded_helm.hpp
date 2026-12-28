@@ -27,7 +27,8 @@ public:
     std::optional<Time> NextWake() const override;
 
 private:
-    void Apply(const nlohmann::json& event, Time at);
+    void Apply(const Event& event);
+    std::optional<Time> NextEvent() const;
 
     runtime::Output<HelmState> state_output_;
     runtime::Output<Event> events_output_;
@@ -37,6 +38,7 @@ private:
     std::optional<RowReader> events_;
     std::optional<nlohmann::json> next_;
     HelmState state_;
+    Time asked_motors_{};  // when the rover was last asked to lock or unlock them
 };
 
 }  // namespace xiaobots::powerray

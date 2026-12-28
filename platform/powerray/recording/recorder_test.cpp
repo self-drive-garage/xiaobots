@@ -57,8 +57,8 @@ protected:
     void FromRover(const Bytes& bytes) {
         TelemetryRecord record = decoder.Decode(bytes, Now());
         for (const TelemetrySample& sample : record.samples) {
-            if (sample.motors_locked) {
-                events.Publish({Now(), BoardMotorStatus{.generation = 1, .locked = *sample.motors_locked}});
+            if (sample.motors_unlocked) {
+                events.Publish({Now(), BoardMotorStatus{.generation = 1, .locked = !*sample.motors_unlocked}});
             }
         }
         records.Publish(std::move(record));
@@ -98,50 +98,57 @@ protected:
     RecorderState last_state;
 };
 
-TEST_F(RecorderTest, RecordsFromTheUnlockButtonToTheLock) {
+TEST_F(RecorderTest, RecordsWhileTheMotorsAreUnlocked) {
     EXPECT_EQ(State().folder, folder);
-    EXPECT_FALSE(State().active);
-
-    const Time pressed = Now();
+    EXPECT_GT(State().free_bytes.value(), 0u);
+    FromRover(testing::PvStatus(false));
     Log(UnlockIntent{.generation = 1});
-    ASSERT_TRUE(State().active);
-    EXPECT_EQ(State().active->start, pressed);
-    EXPECT_EQ(std::get<RecordingPath>(new_events.Pop()->what).directory, State().active->directory);
-    EXPECT_EQ(TakeAnnounced(), std::vector<std::string>{"recording_started"});
+    Log(MotorRequested{.generation = 1, .locked = false});
+    EXPECT_FALSE(State().active) << "the rover may still refuse";
 
     Wait(100ms);
-    Log(MotorRequested{.generation = 1, .locked = false});
+    const Time unlocked = Now();
+    FromRover(testing::PvStatus(true));
+    ASSERT_TRUE(State().active);
+    EXPECT_EQ(State().active->start, unlocked);
+    EXPECT_EQ(std::get<RecordingPath>(new_events.Pop()->what).directory, State().active->directory);
+    EXPECT_EQ(TakeAnnounced(), std::vector<std::string>{"recording_started"});
     AddVideo();
-    FromRover(testing::StatusText("ARM BOOT"));
     FromRover(testing::Imu(100'000));
     Wait(1s);
     EXPECT_EQ(State().active->video_bytes, 3u);
     EXPECT_EQ(State().active->imu_messages, 1u);
 
     Log(MotorRequested{.generation = 1, .locked = true});
+    EXPECT_TRUE(State().active) << "the motors are still on";
+    Wait(100ms);
+    FromRover(testing::PvStatus(false));
     ASSERT_FALSE(State().active);
     ASSERT_TRUE(State().last);
-    EXPECT_TRUE(State().last->detail.starts_with("complete")) << State().last->detail;
-    // The rover confirms late. That is not a new dive.
-    FromRover(testing::StatusText("ARM BOOT"));
-    FromRover(testing::StatusText("MANUAL CONTROL LOST"));
+    EXPECT_EQ(State().last->problems, std::vector<std::string>());
+    EXPECT_EQ(State().last->duration, 1100ms);
     EXPECT_EQ(RecordingCount(), 1u);
 
     const std::vector<json> rows = ReadRows(State().last->directory / "control-events.jsonl");
     EXPECT_EQ(Column<std::string>(rows, "event"),
-              (std::vector<std::string>{"unlock_intent", "recording_path", "recording_started", "motor_requested",
-                                        "board_motor_status", "motor_requested", "recording_stopped"}));
-    EXPECT_EQ(rows.back()["reason"], "lock_pressed");
+              (std::vector<std::string>{"board_motor_status", "unlock_intent", "motor_requested", "board_motor_status",
+                                        "recording_path", "recording_started", "motor_requested", "board_motor_status",
+                                        "recording_stopped"}));
+    EXPECT_EQ(rows[5]["reason"], "board_unlock");
+    EXPECT_EQ(rows.back()["reason"], "board_lock");
     EXPECT_EQ(TakeAnnounced(), std::vector<std::string>{"recording_stopped"});
+    // The report that ended the recording is still in it.
+    EXPECT_EQ(ReadRows(State().last->directory / "telemetry-samples.jsonl").back()["motors_unlocked"], false);
 }
 
-TEST_F(RecorderTest, AnUnlockWithTheHandsetStartsARecordingWithAllOfItsBytes) {
-    const Bytes lost = testing::StatusText("MANUAL CONTROL LOST");
-    const Bytes arm = testing::StatusText("ARM BOOT");
+TEST_F(RecorderTest, KeepsAllBytesOfTheMessageThatStartsARecording) {
+    const Bytes before = testing::Heartbeat();
+    const Bytes unlock = testing::PvStatus(true);
     const auto part = [&](std::size_t from, std::size_t to) {
-        return Bytes(arm.begin() + static_cast<std::ptrdiff_t>(from), arm.begin() + static_cast<std::ptrdiff_t>(to));
+        return Bytes(unlock.begin() + static_cast<std::ptrdiff_t>(from),
+                     unlock.begin() + static_cast<std::ptrdiff_t>(to));
     };
-    Bytes first_read = lost;
+    Bytes first_read = before;
     first_read.append_range(part(0, 4));
 
     std::vector<std::uint64_t> times;
@@ -153,34 +160,54 @@ TEST_F(RecorderTest, AnUnlockWithTheHandsetStartsARecordingWithAllOfItsBytes) {
     };
     read(first_read);
     read(part(4, 17));
-    read(part(17, arm.size()));
+    read(part(17, unlock.size()));
 
     Command(StopRecording{});
     const std::filesystem::path dive = State().last->directory;
-    EXPECT_EQ(ReadFile(dive / "telemetry.bin"), std::string(arm.begin(), arm.end()));
+    EXPECT_EQ(ReadFile(dive / "telemetry.bin"), std::string(unlock.begin(), unlock.end()));
     const std::vector<json> chunks = ReadRows(dive / "telemetry-chunks.jsonl");
     EXPECT_EQ(Column<std::uint64_t>(chunks, "host_us"), times);
-    EXPECT_EQ(Column<std::size_t>(chunks, "length"), (std::vector<std::size_t>{4, 13, arm.size() - 17}));
+    EXPECT_EQ(Column<std::size_t>(chunks, "length"), (std::vector<std::size_t>{4, 13, unlock.size() - 17}));
     const std::vector<json> samples = ReadRows(dive / "telemetry-samples.jsonl");
     ASSERT_EQ(samples.size(), 1u);
-    EXPECT_EQ(samples[0]["text"], "ARM BOOT");
+    EXPECT_EQ(samples[0]["motors_unlocked"], true);
     EXPECT_EQ(ReadManifest(dive)["start_host_us"], times.back());
 }
 
 TEST_F(RecorderTest, AStopIsFinalUntilTheNextUnlock) {
-    FromRover(testing::StatusText("ARM BOOT"));
+    FromRover(testing::PvStatus(true));
     ASSERT_TRUE(State().active);
     Wait(1s);
     Command(StopRecording{});
     Wait(1s);
-    FromRover(testing::StatusText("ARM BOOT"));  // The rover repeats itself.
+    FromRover(testing::PvStatus(true));  // The rover repeats itself, also after a reconnect.
+    decoder.Connected(2);
+    FromRover(testing::PvStatus(true));
     EXPECT_FALSE(State().active);
 
-    Log(MotorRequested{.generation = 1, .locked = false});
-    EXPECT_FALSE(State().active);  // A policy or a script asked. Wait for the rover's answer.
     Wait(100ms);
-    FromRover(testing::StatusText("ARM BOOT"));
+    FromRover(testing::PvStatus(false));
+    FromRover(testing::PvStatus(true));
     EXPECT_TRUE(State().active);
+}
+
+TEST_F(RecorderTest, GoesOnWhenTheConnectionBreaksAndEndsWhenItComesBackLocked) {
+    FromRover(testing::PvStatus(true));
+    const std::filesystem::path dive = State().active->directory;
+    decoder.Connected(2);
+    FromRover(testing::PvStatus(true));
+    ASSERT_TRUE(State().active);
+    EXPECT_EQ(State().active->directory, dive);
+    Wait(1s);
+    decoder.Connected(3);
+    FromRover(testing::PvStatus(false));
+    EXPECT_FALSE(State().active);
+}
+
+TEST_F(RecorderTest, TheFirstReportOfALockedRoverEndsNothing) {
+    Command(StartRecording{});
+    FromRover(testing::PvStatus(false));
+    EXPECT_TRUE(State().active) << "someone wants to film the way into the water";
 }
 
 TEST_F(RecorderTest, ALateStopDoesNotEndTheNextDive) {
@@ -191,13 +218,13 @@ TEST_F(RecorderTest, ALateStopDoesNotEndTheNextDive) {
     Wait(100ms);
     Command(StartRecording{});
     const std::filesystem::path next = State().active->directory;
-    events.Publish({old, MotorRequested{.generation = 1, .locked = true}});
+    events.Publish({old, MotorRequestRejected{.locked = true}});
     bench.Step();
     ASSERT_TRUE(State().active);
     EXPECT_EQ(State().active->directory, next);
 }
 
-TEST_F(RecorderTest, ALockThatWasRefusedStillEndsTheDive) {
+TEST_F(RecorderTest, ALockThatCouldNotBeSentStillEndsTheDive) {
     Command(StartRecording{});
     Wait(100ms);
     Log(MotorRequestRejected{.locked = true});
@@ -270,9 +297,9 @@ TEST_F(RecorderTest, LabelsADiveAsSimulatedIfAnySourceIs) {
 
 TEST_F(RecorderTest, ReportsAFolderItCannotUseAndTriesAgainLater) {
     Command(SetRecordingFolder{"dives"});
-    Log(UnlockIntent{.generation = 1});
+    FromRover(testing::PvStatus(true));
     EXPECT_FALSE(State().active);
-    EXPECT_EQ(State().error, "Could not start recording · Choose an absolute recording folder");
+    EXPECT_EQ(State().error, "The recording could not start: Choose an absolute recording folder");
     Command(SetRecordingFolder{folder});
     Command(StartRecording{});
     EXPECT_TRUE(State().active);
@@ -284,8 +311,12 @@ TEST_F(RecorderTest, EndsTheDiveWhenTheDiskFails) {
     std::filesystem::remove_all(State().active->directory);
     AddVideo();
     EXPECT_FALSE(State().active);
-    EXPECT_TRUE(State().last->detail.starts_with("Save failed")) << State().last->detail;
-    EXPECT_TRUE(State().last->needs_review);
+    ASSERT_EQ(State().last->problems.size(), 1u);
+    EXPECT_TRUE(State().last->problems[0].starts_with("Saving failed")) << State().last->problems[0];
+    EXPECT_TRUE(State().error.starts_with("The recording has stopped. Could not save the video: ")) << State().error;
+    Command(StartRecording{});
+    EXPECT_TRUE(State().active);
+    EXPECT_EQ(State().error, "");
 }
 
 TEST_F(RecorderTest, SavesWhatIsStillWaitingWhenTheAppCloses) {

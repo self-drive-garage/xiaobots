@@ -6,6 +6,7 @@
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "platform/powerray/rover/testing_frames.hpp"
 
 namespace xiaobots::powerray::mavlink {
 namespace {
@@ -34,6 +35,14 @@ TEST(MavlinkTest, SingleAxesMatchTheRosDriver) {
     EXPECT_THAT(payload({.right = 250}), ElementsAre(0, 0, 0xfa, 0, 0, 0, 0, 0, 0, 0, 2, 0x68, 0x4c));
     EXPECT_THAT(payload({.up = 250}), ElementsAre(0xfa, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0xfa, 0x3f));
     EXPECT_THAT(payload({.up = -250}), ElementsAre(0x06, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0x35, 0x27));
+}
+
+// The maker's app sends these, according to the source of the ROS 2 driver.
+TEST(MavlinkTest, SpeedGearsMatchTheMakersApp) {
+    using testing::Hex;
+    EXPECT_EQ(EncodeSpeedGear(0, SpeedGear::kLow), Hex("fe0600ffbe0b0000000002ffa58d"));
+    EXPECT_EQ(EncodeSpeedGear(0, SpeedGear::kMedium), Hex("fe0600ffbe0b0100000002ff7012"));
+    EXPECT_EQ(EncodeSpeedGear(0, SpeedGear::kHigh), Hex("fe0600ffbe0b0200000002ff1eba"));
 }
 
 TEST(MavlinkTest, SticksNeverGoBeyondFullTravel) {

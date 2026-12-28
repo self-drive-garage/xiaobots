@@ -147,16 +147,15 @@ TEST(ModesTest, AreOneAppWithAFewDifferentNodes) {
 /// pushes, and then a turn by hand, which takes over from the policy.
 const ScriptedOperator::Script kDive = {
     {1s, UnlockIntent{.generation = 1}},
-    {1500ms, HelmCommand(RequestMotors{.generation = 1, .locked = false})},
-    {2500ms, HelmCommand(EnablePilot{.generation = 1})},
-    {2500ms, ScriptedOperator::HoldControls{}},
+    {1500ms, HelmCommand(StartDive{.generation = 1})},
+    {1500ms, ScriptedOperator::HoldControls{}},
     {3s, ScriptedOperator::HoldControls{.forward = 1}},
     {5s, ScriptedOperator::HoldControls{}},
     {5500ms, HelmCommand(SetAssist{.generation = 1, .on = true})},
-    {13s, AddMark{.dive_start = 1s, .kind = "pass"}},
+    {13s, AddMark{.dive_start = {}, .kind = "pass"}},
     {14s, ScriptedOperator::HoldControls{.right = -1}},
     {15s, ScriptedOperator::HoldControls{}},
-    {16s, HelmCommand(RequestMotors{.generation = 1, .locked = true})},
+    {16s, HelmCommand(EndDive{})},
     {17s, ScriptedOperator::EndRun{}},
 };
 
@@ -171,7 +170,8 @@ std::filesystem::path RecordDive() {
             dive = entry.path();
         }
     }
-    EXPECT_EQ(dive.filename(), "2026-12-06_15-00-01.000000Z");
+    // It starts when the rover reports that its motors are on.
+    EXPECT_EQ(dive.filename(), "2026-12-06_15-00-01.600000Z");
     return dive;
 }
 
@@ -188,7 +188,7 @@ TEST_F(DiveTest, ASimulatedDiveIsCompleteAndTheReplaySeesTheSame) {
     EXPECT_TRUE(report.starts_with("Storage verified")) << report;
 
     const Time start(manifest["start_host_us"].get<Time::rep>());
-    EXPECT_EQ(start, 1s);
+    EXPECT_EQ(start, 1600ms);
     const Seens replay = RunMode("replay", {{"recording", dive.string()}}, {{16s, ScriptedOperator::EndRun{}}});
 
     // The same rover messages at the same times.
@@ -248,9 +248,14 @@ TEST_F(DiveTest, LichtblickShowsTheSameOfADiveAndOfItsReplay) {
         return found;
     };
     for (const std::string topic : {"/camera", "/rover/imu", "/sticks/sent", "/sticks/echoed", "/log"}) {
-        const auto messages = during_dive(live, topic);
-        EXPECT_GT(messages.size(), 10U) << topic;
-        EXPECT_TRUE(messages == during_dive(replay, topic)) << topic;
+        auto messages = during_dive(live, topic);
+        const auto replayed = during_dive(replay, topic);
+        ASSERT_GT(replayed.size(), 10U) << topic;
+        // A recorded video starts with the first picture that does not need an earlier one.
+        const auto missing =
+            std::erase_if(messages, [&](const auto& message) { return message.first < replayed.front().first; });
+        EXPECT_TRUE(missing == 0 || topic == "/camera") << topic;
+        EXPECT_TRUE(messages == replayed) << topic;
     }
     EXPECT_EQ(testing::Only(replay, "/camera").size(), ReadRows(dive / "video-chunks.jsonl").size());
 
@@ -258,8 +263,8 @@ TEST_F(DiveTest, LichtblickShowsTheSameOfADiveAndOfItsReplay) {
     for (const testing::Saved& line : testing::Only(live, "/log")) {
         log.push_back(line.fields["name"]);
     }
-    EXPECT_THAT(log, IsSupersetOf({"unlock_intent", "recording_started", "motor_written", "collection_mark",
-                                   "policy_engagement", "recording_stopped"}));
+    EXPECT_THAT(log, IsSupersetOf({"unlock_intent", "recording_started", "motor_written", "speed_gear_written",
+                                   "board_speed_gear", "collection_mark", "policy_engagement", "recording_stopped"}));
 }
 
 }  // namespace

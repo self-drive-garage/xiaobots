@@ -10,6 +10,8 @@ one program. What it does depends on the DAG file that it loads:
 | [`simulation`](dags/simulation.jsonc) | The autonomous mode with a pretend rover and a test picture. Needs no robot. |
 | [`replay`](dags/replay.jsonc) | A recorded dive goes through the same telemetry and policy nodes again. Shows what the policy would do now. |
 
+![The window during a dive in the simulation](cockpit/window.png)
+
 ## Run it
 
 Install [Bazelisk](https://github.com/bazelbuild/bazelisk) and FFmpeg (`brew install bazelisk ffmpeg`).
@@ -24,8 +26,88 @@ bazel run //platform/powerray -- replay --recording ~/Movies/PowerRay/2026-12-06
 bazel run //platform/powerray -- --help
 ```
 
-Practise with `simulation` first. Enable the controls, unlock, steer, let go and lock work exactly as
-with the robot, and its recordings are marked as simulated.
+Practice with `simulation` first. Starting a dive, steering and ending it work as with the robot, and its
+recordings are marked as simulated.
+
+## At the water
+
+1. Join the base station's `PRA_Station_…` Wi-Fi and start the app. Close other programs that use the
+   camera. Allow access to the local network if macOS asks. The app keeps the Mac awake as long as the lid is
+   open.
+2. Read the list **Before the dive** at the lower right. It shows what is missing, and what to do about it.
+3. If you like, write down the place and the conditions in **Dive notes…**, and a group such as
+   `20261218-pool-A`. Keep the group for all dives of one outing.
+4. Put the rover under water. It does not start its motors in the air.
+5. Click **Start dive**. When everyone is clear of the propellers, click **Yes, start the motors**. That one
+   step gives you the sticks, sets the gear and unlocks the motors, and the recording starts by itself. If the
+   rover refuses, the window says why.
+6. Hold a key, or its button in the window. Letting go centers that stick. The rover can still coast or drift.
+7. **End dive** switches the motors off and ends the recording. The window then says **Complete**, or what is
+   missing.
+8. **Check files** reads the whole recording again. Do this before you leave the site, and keep the files even
+   if the check fails.
+
+| Keys | |
+| --- | --- |
+| W / S | Forward / back |
+| A / D | Turn left / right |
+| R / F | Rise / dive |
+| Space or Esc | Stop: centers the sticks and switches the policy off. The next key moves the rover again |
+| - and = | Less or more power, also while you drive |
+| L | Lights |
+| H | Hold heading, in the autonomous mode |
+| 1 to 7 | Mark a sync movement, pass, departure, recovery, lost edge, found edge or issue |
+
+When another window comes to the front, the app centers the sticks and says **Paused**. The motors stay on. Click
+the window, let go of all keys, and drive on.
+
+If the handset has started the motors, **Take over** gives the sticks to the laptop. **Give the sticks to the
+handset** in **Details** is the way back.
+
+Closing the window during a dive ends the dive first. If the handset has the sticks, the window asks before it
+closes, and leaves the motors as they are.
+
+### Power and gear
+
+**Power** is how far a key moves the stick. **Gear** is the rover's own speed setting: 1, 2 or 4 knots, says page
+16 of the [manual](https://asset.conrad.com/media10/add/160267/c1/-/ml/001785519ML01/001785519ML01-ml.pdf).
+Without a command the rover stays in Low, and hardly moves against a current.
+
+The app starts with 75% and Medium. [`collect.jsonc`](dags/collect.jsonc) sets that, and the window can change both
+at any time. A check mark beside **Gear** means that the rover reports the chosen one.
+
+The command for the gear comes from the community's driver and **has not been tried on the real rover yet**. That
+driver's author found High unstable and hard to steer. Try each gear in calm water first, close to the boat.
+
+### If something does not work
+
+- **The keys do nothing:** the state at the top left and the message over the picture say why.
+- **The rover does not do what you steer:** compare **Sent** and **The rover heard** in **Details**. The first is
+  what left the laptop, the second what the rover repeats. A connected handset also causes echoes.
+- **The rover does not start:** the `unlock-<time>.jsonl` files next to the dives note every request, every
+  answer of the rover and every lost connection.
+- **The connection breaks off during a dive:** a rover that hears nothing centers its sticks by itself, but its
+  motors may stay on. The app connects again on its own. Then **Take over** goes on with the dive, and **End dive**
+  switches the motors off. You can click **End dive** while the rover is silent too, but nobody knows whether that
+  worked until it reports again.
+- **The rover is on its side:** let go of the keys until it is upright. While it lies on its side, **Rise** and
+  **Dive** push it sideways.
+- **Damaged pictures:** try `--transport tcp`. Check the delay of the picture before you drive.
+- **The wrong network adapter:** name the right one, for example `--interface en0`.
+- **No internet at the water:** the app needs none. To have it anyway, for example through an iPhone on USB, go to
+  System Settings → Network → Set Service Order, and move iPhone USB above Wi-Fi. The app reaches the rover
+  through Wi-Fi either way. **Check network** tells whether both work.
+
+### The heading hold is experimental
+
+**Hold heading**, in the autonomous mode, turns the bow back when nobody touches a movement key. It uses the
+heading that the rover works out itself. Nobody has checked yet whether its 0° is north, which does not matter
+here. It cannot correct a roll or a sideways drift, and does not hold the depth.
+
+It has never steered the real rover. For the first try choose calm, open water with a fixed landmark, no one
+near, and 15% in **Details** as the most that the policy may push the sticks. Any movement key takes over, and
+Space ends it. It waits while the rover leans more than 45° to a side or 60° forward or back. It gives up at an
+error of 30°, after three seconds at its limit, or if turning does not help.
 
 ## Watch it in Lichtblick
 
@@ -48,9 +130,11 @@ bazel run //platform/powerray -- replay --recording ~/Movies/PowerRay/2026-12-06
 | `/camera` | The camera's own H.264 video. |
 | `/log` | What happened, with a level: connections, texts from the rover, unlocks, commands, marks. |
 | `/sticks/sent`, `/sticks/echoed` | The stick positions that left the laptop, and those that the rover repeated. |
-| `/helm` | The motors, who may steer, and the lights. |
-| `/heading`, `/policy` | The estimated heading, and what the policy proposes. Not in `collect`. |
-| `/rover/imu`, `/rover/attitude`, `/rover/position`, `/rover/pressure`, `/rover/motor_0`, … | What the rover measures, as far as it sends it. |
+| `/helm` | What the operator has chosen: who steers, the power, the gear and the lights. |
+| `/heading`, `/policy` | The heading to steer by, and what the policy proposes. Not in `collect`. |
+| `/rover/status`, `/rover/mode` | What the rover reports: whether its motors are unlocked, its lights and its gear. |
+| `/rover/depth`, `/rover/attitude`, `/rover/imu`, `/rover/pressure` | How deep the rover is, how it lies in the water, and what its sensors measure. |
+| `/rover/battery`, `/rover/motor/left`, `/rover/motor/right`, `/rover/motor/vertical` | The battery, and each motor's speed. |
 
 [`dive.proto`](lichtblick/dive.proto) describes the fields. Live times can be a few hundredths of a second
 off, those in a file are exact. Right after it connects, Lichtblick sometimes warns of high frequency topics.
@@ -94,62 +178,11 @@ for example `camera.frame`. The [heading hold](control/heading_hold.cpp) is a co
 **To add a simulator**, write components with the outputs of [`SimulatedRover`](rover/simulated_rover.hpp)
 and [`TestPatternCamera`](camera/test_pattern_camera.hpp), and name them in a copy of `simulation.jsonc`.
 
-## At the water
-
-1. Join the base station's `PRA_Station_…` Wi-Fi and start the app. Close other programs that use the
-   camera. Allow access to the local network if macOS asks.
-2. Check the moving picture, the IMU, the free space and the folder. **Check network** tells whether the
-   internet still works, for example through an iPhone on USB. Recording needs no internet.
-3. In **Dive setup…**, note the site, a dive group such as `20261218-pool-A`, and the conditions. Keep the
-   group for all dives of one outing.
-4. Center the handset sticks and click **Enable laptop controls**.
-5. Submerge the rover and make sure that everyone is clear of the thrusters. **Unlock motors…** starts a
-   recording, and **Confirm and unlock** sends the command. Wait for **Unlocked** or **Steering ready**.
-6. Hold a key or a button to move. Letting go centers that stick. The rover can still coast or drift.
-7. **Lock motors** ends the dive and its recording. **Check capture** then decodes everything and reports
-   gaps. Do this before you leave the site, and keep the files even if the check fails.
-
-| Keys | |
-| --- | --- |
-| W / S | Forward / reverse |
-| A / D | Turn left / right |
-| R / F | Rise / dive |
-| Space or Esc | Release the controls at once |
-| 1 to 7 | Mark a sync movement, pass, departure, recovery, lost edge, found edge or issue |
-
-Releasing the controls, or switching to another window, centers the sticks but does not lock the motors.
-**Stick input** sets how far a key pushes the stick and starts at 25%.
-
-When the handset steers, **Record locally** starts a recording at any time. If the rover reports an unlock,
-the recording starts by itself.
-
-### If something does not work
-
-- **W does nothing:** compare the **Mac sent** and **Rover echoed** rows. The first shows what left the
-  laptop, the second what the board reports. A connected handset also causes echoes.
-- **The unlock fails:** the `unlock-<time>.jsonl` files next to the dives note every request, every answer
-  of the rover and every lost connection.
-- **Steering ready instead of Unlocked:** some boards never confirm an unlock. The app then accepts two
-  seconds of matching stick echoes instead, and does not claim to know the state of the motors.
-- **Damaged pictures:** try `--transport tcp`. Check the delay of the picture before you drive.
-- **The wrong network adapter:** name the right one, for example `--interface en0`.
-- **No internet at the water:** in System Settings → Network → Set Service Order, move iPhone USB above
-  Wi-Fi. The app reaches the rover through Wi-Fi either way.
-
-### The heading hold is experimental
-
-**Hold heading**, in the autonomous mode, turns the bow back when nobody touches a movement control. It
-estimates the heading from the gyro, so it drifts slowly. It cannot correct a roll or a sideways drift, and
-does not hold the depth.
-
-It has only been tested without a robot. For the first try choose calm, open water with a fixed landmark,
-no one near, and **Auto-turn max** at 15%. Keep the rover still for two seconds after it connects, because
-that is when the gyro is calibrated. Any movement key takes over, and Space ends it. It switches itself off
-at an error of 30°, after three seconds at its limit, or if turning does not help.
-
 ## What a recording contains
 
-Every dive has its own folder in `~/Movies/PowerRay/`, named after its start in UTC.
+Every dive has its own folder in `~/Movies/PowerRay/`, named after its start in UTC. A recording starts when the
+rover reports that its motors are on, no matter who switched them on, and ends when it reports them off. The
+button **Record** starts and stops one by hand.
 
 | File | Contents |
 | --- | --- |
@@ -157,8 +190,8 @@ Every dive has its own folder in `~/Movies/PowerRay/`, named after its start in 
 | `forward.ts`, `forward-002.ts`, … | The camera's original H.264 video, from the first key picture on. A new file starts when the camera comes back. |
 | `video-chunks.jsonl` | For each picture its bytes in the file, its camera time (`pts_90khz`) and when it arrived. |
 | `telemetry.bin`, `telemetry-chunks.jsonl` | Every byte from the rover, and when it arrived. |
-| `telemetry-samples.jsonl` | The decoded MAVLink messages. |
-| `control-events.jsonl` | Commands, sent stick positions, motor and light requests, connections and marks, with up to 256 events from before the start. |
+| `telemetry-samples.jsonl` | The decoded MAVLink messages, with the depth, the battery, the gear and the state of the motors. |
+| `control-events.jsonl` | Commands, sent stick positions, requests for the motors, the gear and the lights, connections and marks, with up to 256 events from before the start. |
 | `candidate-windows.jsonl` | Uninterrupted stretches of 2 + 6 seconds: what was seen, and how the rover was steered after it. |
 | `<name of the folder>.mcap` | Everything for Lichtblick in one file. It has the video again, so a dive takes twice the space. |
 
@@ -168,6 +201,9 @@ IMU are not aligned with it. The sync movements are there to do that later.
 `complete` means that everything was received and saved. `partial` means that something is missing, and
 `capture.json` says what. If the power fails, the status stays `recording` and the files up to about a second
 before are usable.
+
+Recordings made before version 1.1.0 call the depth `ned_velocity_m_s[2]`, and leave out the battery, the gear
+and the state of the motors. The bytes in `telemetry.bin` have all of it, so a replay shows it for them too.
 
 To check a dive later:
 
@@ -186,7 +222,15 @@ The tests need no robot and no screen. Those that need FFmpeg are skipped withou
 
 ## Where the protocol comes from
 
-PowerVision does not publish it. The message layout, the stick mapping and the meaning of the status texts
-follow the community's [PRW10 ROS 2 driver](https://github.com/nomumu/prw10_ros/tree/d48fd1a558b1de35926ec20a2a5d66eb6b73749a).
+PowerVision does not publish it. The message layout, the stick mapping, the gears and the meaning of the status
+texts follow the community's [PRW10 ROS 2 driver](https://github.com/nomumu/prw10_ros/tree/d48fd1a558b1de35926ec20a2a5d66eb6b73749a).
 The turn is on the MAVLink `y` axis as in that driver, not on `r` as in a later fork, because this rover did
 not turn with `r`.
+
+The rest was measured on six recorded dives in the sea on 2026-12-27. The rover uses some standard messages in
+its own way, and [`telemetry_decoder.cpp`](rover/telemetry_decoder.cpp) shows how:
+
+- `PV_STATUS` says whether the motors are unlocked. The text "MANUAL CONTROL LOST" only means that the rover has
+  centered its sticks: the motors stay unlocked.
+- `LOCAL_POSITION_NED` has the depth where the standard has the downward speed.
+- `HEARTBEAT` has the gear in `custom_mode`. It was 0 on all six dives. That 0 is Low follows from the driver.

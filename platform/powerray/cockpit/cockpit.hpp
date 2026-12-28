@@ -5,11 +5,13 @@
 #include <stop_token>
 #include <string>
 
-#include "platform/powerray/cockpit/checks.hpp"
-#include "platform/powerray/cockpit/motor_panel.hpp"
-#include "platform/powerray/cockpit/pilot_panel.hpp"
-#include "platform/powerray/cockpit/recording_panel.hpp"
-#include "platform/powerray/cockpit/toolbar.hpp"
+#include "platform/powerray/cockpit/assessment.hpp"
+#include "platform/powerray/cockpit/controls.hpp"
+#include "platform/powerray/cockpit/dialogs.hpp"
+#include "platform/powerray/cockpit/dive_card.hpp"
+#include "platform/powerray/cockpit/marks.hpp"
+#include "platform/powerray/cockpit/outbox.hpp"
+#include "platform/powerray/cockpit/top_bar.hpp"
 #include "platform/powerray/cockpit/view.hpp"
 #include "platform/powerray/cockpit/window.hpp"
 #include "platform/powerray/messages/camera.hpp"
@@ -24,9 +26,13 @@ namespace xiaobots::powerray {
 /// The operator's window. It shows the newest messages and turns clicks and keys into
 /// commands; it decides nothing itself. Closing it ends the app.
 ///
+/// The camera's picture fills it, because that is what a pilot looks at. A strip above the
+/// picture says what is going on, a bar below it has everything that is needed to drive, and
+/// the rest is in a panel that is closed at first.
+///
 /// Every mode uses the same window. It shows only what the mode has: without a recorder there
-/// is nothing about recordings, and in a replay, where nobody listens to commands, there are
-/// no controls.
+/// is nothing about recordings, and in a replay, where nobody listens to commands, it shows
+/// what the operator did.
 ///
 /// Setting: "title", the name of the mode.
 class Cockpit final : public runtime::Component {
@@ -63,11 +69,12 @@ private:
     ImTextureID texture_ = 0;
     Time next_frame_{};
 
-    Toolbar toolbar_;
-    Checks checks_;
-    RecordingPanel recording_;
-    MotorPanel motors_;
-    PilotPanel pilot_;
+    Appearance appearance_;
+    Alerts alerts_;
+    Dialogs dialogs_;
+    Controls controls_;
+    DiveCard dive_card_;
+    Marks marks_;
 };
 
 }  // namespace xiaobots::powerray

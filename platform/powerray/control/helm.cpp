@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <format>
+#include <stdexcept>
 #include <system_error>
 #include <variant>
 
@@ -33,6 +35,23 @@ Motion FromAxes(const Axes& axes, int strength) {
     return {travel(axes.forward), travel(axes.right), travel(axes.up)};
 }
 
+int StrengthFrom(runtime::Settings& settings) {
+    const int percent = settings.Get<int>("strength", kUsualStrength);
+    if (!std::ranges::contains(kStickStrengths, percent)) {
+        throw std::invalid_argument(std::format("\"strength\" cannot be {}", percent));
+    }
+    return percent;
+}
+
+SpeedGear GearFrom(runtime::Settings& settings) {
+    const auto name = settings.Get<std::string>("gear", std::string(Name(SpeedGear::kMedium)));
+    const std::optional<SpeedGear> gear = SpeedGearFromName(name);
+    if (!gear) {
+        throw std::invalid_argument(std::format("\"gear\" must be low, medium or high, not {}", name));
+    }
+    return *gear;
+}
+
 }  // namespace
 
 Helm::Helm(runtime::Setup& setup)
@@ -41,7 +60,9 @@ Helm::Helm(runtime::Setup& setup)
       writer_(setup.ports, "writer"),
       proposal_input_(setup.ports, "proposal", runtime::Need::Optional),
       state_(setup.ports, "state"),
-      events_(setup.ports, "events") {}
+      events_(setup.ports, "events"),
+      pilot_(StrengthFrom(setup.settings)),
+      gear_(GearFrom(setup.settings)) {}
 
 void Helm::Step(Time now) {
     next_step_ = now + kStepPeriod;
@@ -54,6 +75,8 @@ void Helm::Step(Time now) {
         connection_.emplace();
         connection_->id = writer->connection;
         connection_->link = writer->link;
+        sent_.reset();
+        motors_.Reconnected(now);
     }
 
     Refresh(now);
@@ -65,6 +88,7 @@ void Helm::Step(Time now) {
     }
     try {
         SendSticks(now);
+        SendGear(now);
         SendMotorRequest(now);
         SendLightRequest(now);
     } catch (const std::system_error& error) {
@@ -76,7 +100,7 @@ void Helm::Step(Time now) {
 }
 
 void Helm::MakeSafe(Time now) {
-    pilot_.Release();
+    pilot_.End(kAppClosed);
     try {
         SendCentered(now);
     } catch (const std::system_error& error) {
@@ -88,49 +112,100 @@ void Helm::MakeSafe(Time now) {
 // ---- State -----------------------------------------------------------------------------
 
 void Helm::Refresh(Time now) {
-    motors_.Update(*rover_, now, OwnSticksAt(now));
+    if (problem_ && Available(now) && Unlocked() && Unlocked() != problem_->unlocked) {
+        problem_.reset();
+    }
+    if (const std::optional<MotorLock::Failure> failure = motors_.Update(*rover_, now)) {
+        Log(now,
+            MotorRequestFailed{.generation = rover_->generation, .locked = failure->locked, .reason = failure->reason});
+        Tell(failure->reason);
+    }
+    const bool reported = std::exchange(reports_, Reports(now));
+    if (reported && !reports_ && motors_.may_be_on()) {
+        // This stays until the rover reports again.
+        problem_ = {.text = "The connection to the rover broke off. A rover that hears nothing centers its sticks by "
+                            "itself, but its motors may still be on.",
+                    .unlocked = std::nullopt};
+    }
+    gear_.Update(*rover_, now);
+
+    const bool had_the_sticks = pilot_.session().has_value();
     pilot_.Refresh(GateAt(now), now);
+    if (had_the_sticks && !pilot_.session()) {
+        gear_.Cancel();
+        if (pilot_.end_reason() == kRoverLocked) {
+            const auto& in_water = rover_->board.in_water;
+            Tell(in_water && !in_water->value
+                     ? "The rover came out of the water and locked its motors. Put it back in, then start again."
+                     : "The rover has locked its motors. Start again to go on.");
+        }
+    }
+}
+
+std::optional<bool> Helm::Unlocked() const {
+    return rover_->board.motors_unlocked.transform([](const Report<bool>& report) { return report.value; });
 }
 
 Pilot::Gate Helm::GateAt(Time now) const {
-    return {.online = Online(*rover_, now) && ConnectionIsCurrent(),
-            .unlocked = motors_.View(*rover_, now).motion_permitted,
-            .generation = rover_->generation,
-            .stop_events = rover_->stop_events};
-}
-
-MotorLock::OwnSticks Helm::OwnSticksAt(Time now) const {
-    MotorLock::OwnSticks own{.session = pilot_.LiveSession(rover_->generation, now), .centered = std::nullopt};
-    if (own.session && sent_ && sent_->generation == rover_->generation && sent_->centered_since) {
-        own.centered = {.first = *sent_->centered_since, .last = sent_->last.at};
-    }
-    return own;
+    return {.online = Available(now),
+            .unlocked = Unlocked(),
+            .unlocking = motors_.pending() == MotorRequest::kUnlock,
+            .generation = rover_->generation};
 }
 
 bool Helm::PolicyReady(Time now) const { return proposal_ && proposal_->ready && now - proposal_->at < kProposalFresh; }
 
 // ---- Commands --------------------------------------------------------------------------
 
-void Helm::Handle(const EnablePilot& command, Time now) {
-    const Pilot::Gate gate = GateAt(now);
-    if (command.generation != gate.generation || !pilot_.Enable(gate, now)) {
-        pilot_refusal_ = {command.generation, "Check the rover connection before enabling laptop controls."};
+void Helm::Handle(const StartDive& command, Time now) {
+    if (pilot_.session() || motors_.pending() != MotorRequest::kNone) {
+        return;  // It has started already, or the motors are being locked right now.
+    }
+    if (command.generation != rover_->generation || !Available(now) || !Reports(now)) {
+        Refuse(false, command.generation, "The connection to the rover has changed. Start again.", now);
         return;
     }
-    pilot_refusal_.reset();
-    Log(now, PilotEnabled{.generation = gate.generation, .strength_percent = pilot_.strength_percent()});
-}
-
-void Helm::Handle(const ReleasePilot&, Time) { pilot_.Release(); }
-
-void Helm::Handle(const PilotInput& command, Time now) {
-    const Axes before = pilot_.session() ? pilot_.session()->axes : Axes{};
-    if (pilot_.Input(command) && pilot_.session()->axes != before) {
-        const Axes& axes = pilot_.session()->axes;
-        Log(now, PilotInputChanged{
-                     .generation = command.generation, .forward = axes.forward, .right = axes.right, .up = axes.up});
+    problem_.reset();
+    pilot_.Start(GateAt(now), now);
+    Log(now, PilotEnabled{.generation = rover_->generation, .strength_percent = pilot_.strength_percent()});
+    gear_.Request();
+    if (Unlocked() != true) {
+        motors_.Request(false, rover_->generation, now);
+        Log(now, MotorRequested{.generation = rover_->generation, .locked = false});
     }
 }
+
+void Helm::Handle(const EndDive&, Time now) {
+    pilot_.End(kDiveEnded);
+    gear_.Cancel();
+    problem_.reset();
+    if (!ConnectionIsCurrent()) {
+        Refuse(
+            true, rover_->generation,
+            "Not connected, so the lock could not be sent. The motors may still be on: keep clear of the propellers.",
+            now);
+        return;
+    }
+    motors_.Request(true, rover_->generation, now);
+    Log(now, MotorRequested{.generation = rover_->generation, .locked = true});
+}
+
+void Helm::Refuse(bool locked, std::uint64_t expected_generation, std::string reason, Time now) {
+    Log(now, MotorRequestRejected{.locked = locked,
+                                  .expected_generation = expected_generation,
+                                  .generation = rover_->generation,
+                                  .reason = reason});
+    Tell(std::move(reason));
+}
+
+void Helm::Handle(const StopMoving&, Time) { pilot_.StopMoving(); }
+
+void Helm::Handle(const HandOver&, Time) {
+    pilot_.End(kHandedOver);
+    gear_.Cancel();
+}
+
+void Helm::Handle(const PilotInput& command, Time now) { pilot_.Input(command, now); }
 
 void Helm::Handle(const SetStickStrength& command, Time now) {
     if (pilot_.SetStrength(command.percent)) {
@@ -138,38 +213,23 @@ void Helm::Handle(const SetStickStrength& command, Time now) {
     }
 }
 
-void Helm::Handle(const SetAssist& command, Time now) {
-    if (pilot_.SetAssist(command.generation, command.on, PolicyReady(now))) {
-        Log(now, AssistSet{.generation = command.generation,
-                           .pilot_session = pilot_.session()->id,
-                           .enabled = command.on,
-                           .heading_limit_percent = pilot_.assist_limit_percent()});
+void Helm::Handle(const SetSpeedGear& command, Time now) {
+    if (command.gear != gear_.view().chosen) {
+        Log(now, SpeedGearSet{.gear = std::string(Name(command.gear))});
     }
+    gear_.Choose(command.gear);
+    if (pilot_.session()) {
+        gear_.Request();
+    }
+}
+
+void Helm::Handle(const SetAssist& command, Time now) {
+    pilot_.SetAssist(command.generation, command.on, PolicyReady(now));
 }
 
 void Helm::Handle(const SetAssistLimit& command, Time now) {
     if (pilot_.SetAssistLimit(command.percent)) {
         Log(now, AssistLimitSet{.heading_limit_percent = command.percent});
-    }
-}
-
-void Helm::Handle(const RequestMotors& command, Time now) {
-    const MotorView view = motors_.View(*rover_, now);
-    const bool allowed = command.locked ? view.can_lock : view.can_unlock;
-    if (command.generation != rover_->generation || !allowed) {
-        motor_refusal_ = {command.generation, "Motor request expired or unavailable. Check the current rover status."};
-        Log(now, MotorRequestRejected{.locked = command.locked,
-                                      .expected_generation = command.generation,
-                                      .generation = rover_->generation,
-                                      .state = view.label,
-                                      .reason = "expired or unavailable"});
-        return;
-    }
-    motor_refusal_.reset();
-    motors_.Request(command.locked, now);
-    Log(now, MotorRequested{.generation = command.generation, .locked = command.locked});
-    if (command.locked) {
-        pilot_.Release();
     }
 }
 
@@ -242,45 +302,47 @@ void Helm::Send(const Steering& steering, Time now) {
     connection_->last_sticks = now;
     connection_->last = steering;
 
-    const StickReport sticks = StickReport::FromPayload(mavlink::PayloadOf(frame), now);
-    const bool same_generation = sent_ && sent_->generation == steering.generation;
-    SentSticks sent{.generation = steering.generation, .last = sticks};
-    if (sticks.directional()) {
-        sent.last_directional = sticks;
-    } else {
-        const bool continuous = same_generation && sent_->centered_since && now - sent_->last.at <= kStickFresh;
-        sent.last_directional = same_generation ? sent_->last_directional : std::nullopt;
-        sent.centered_since = continuous ? sent_->centered_since : now;
+    const Motion& motion = steering.motion;
+    sent_ = {.at = now, .motion = motion};
+    Log(now, StickWritten{.generation = steering.generation,
+                          .pilot_session = steering.session,
+                          .motion_enabled = steering.motion_enabled,
+                          .sequence = sequence,
+                          .heading_hold_enabled = steering.assist_limit_percent.has_value(),
+                          .heading_limit_percent = steering.assist_limit_percent,
+                          .heading_error_deg = steering.error_deg,
+                          .command_source = steering.source,
+                          .wire_axes = {.x = motion.up, .y = motion.right, .z = motion.forward},
+                          .frame = frame});
+}
+
+void Helm::SendGear(Time now) {
+    if (!ConnectionIsCurrent()) {
+        return;
     }
-    sent_ = sent;
+    const std::optional<SpeedGear> gear = gear_.TakeRequest(now);
+    if (!gear) {
+        return;
+    }
+    const std::uint8_t sequence = connection_->next_sequence;
+    const Bytes frame = mavlink::EncodeSpeedGear(sequence, *gear);
+    connection_->link->Write(frame);
+    ++connection_->next_sequence;
     Log(now,
-        StickWritten{.generation = steering.generation,
-                     .pilot_session = steering.session,
-                     .motion_enabled = steering.motion_enabled,
-                     .sequence = sequence,
-                     .heading_hold_enabled = steering.assist_limit_percent.has_value(),
-                     .heading_limit_percent = steering.assist_limit_percent,
-                     .heading_error_deg = steering.error_deg,
-                     .command_source = steering.source,
-                     .wire_axes = {.x = sticks.axes[0], .y = sticks.axes[1], .z = sticks.axes[2], .r = sticks.axes[3]},
-                     .frame = frame});
+        SpeedGearWritten{
+            .generation = rover_->generation, .gear = std::string(Name(*gear)), .sequence = sequence, .frame = frame});
 }
 
 void Helm::SendMotorRequest(Time now) {
     if (!ConnectionIsCurrent()) {
         return;
     }
-    const std::optional<bool> locked = motors_.TakeRequest(*rover_, now, OwnSticksAt(now));
+    const std::optional<bool> locked = motors_.TakeRequest(now);
     if (!locked) {
         return;
     }
-    try {
-        connection_->link->Write(mavlink::EncodeMotorLock(connection_->next_sequence, *locked));
-    } catch (const std::system_error& error) {
-        throw std::system_error(error.code(), "Motor command delivery unconfirmed");
-    }
+    connection_->link->Write(mavlink::EncodeMotorLock(connection_->next_sequence, *locked));
     ++connection_->next_sequence;
-    motors_.Written(now);
     Log(now, MotorWritten{.generation = rover_->generation, .locked = *locked});
 }
 
@@ -317,20 +379,37 @@ void Helm::LogChanges(Time now) {
     const std::uint64_t session_id = session ? session->id : 0;
     if (logged_.session != session_id) {
         if (logged_.session != 0) {
-            Log(now, PilotReleased{.generation = logged_.session_generation});
+            Log(now, PilotReleased{.generation = logged_.generation, .reason = pilot_.end_reason()});
         }
-        logged_.session = session_id;
-        logged_.session_generation = session ? session->generation : 0;
+        logged_ = {.session = session_id, .generation = session ? session->generation : 0};
+    }
+    if (session) {
+        LogChanges(*session, now);
     }
     const std::uint64_t engagement = session ? session->engagement : 0;
-    if (std::exchange(logged_.engagement, engagement) != engagement) {
+    if (std::exchange(logged_engagement_, engagement) != engagement) {
         Log(now, EngagementChanged{.engagement = engagement, .limit_percent = pilot_.assist_limit_percent()});
     }
-    const MotorView motors = motors_.View(*rover_, now);
-    if (logged_.motor_label != motors.label || logged_.motor_generation != rover_->generation) {
-        logged_.motor_label = motors.label;
-        logged_.motor_generation = rover_->generation;
-        Log(now, MotorStateChanged{.generation = rover_->generation, .state = motors.label, .detail = motors.note});
+}
+
+void Helm::LogChanges(const Pilot::Session& session, Time now) {
+    if (std::exchange(logged_.paused, session.paused) != session.paused) {
+        if (session.paused.empty()) {
+            Log(now, PilotResumed{.generation = session.generation});
+        } else {
+            Log(now, PilotPaused{.generation = session.generation, .reason = session.paused});
+        }
+    }
+    if (std::exchange(logged_.axes, session.axes) != session.axes) {
+        const Axes& axes = session.axes;
+        Log(now, PilotInputChanged{
+                     .generation = session.generation, .forward = axes.forward, .right = axes.right, .up = axes.up});
+    }
+    if (std::exchange(logged_.assist, session.assist) != session.assist) {
+        Log(now, AssistSet{.generation = session.generation,
+                           .pilot_session = session.id,
+                           .enabled = session.assist,
+                           .heading_limit_percent = pilot_.assist_limit_percent()});
     }
 }
 
@@ -338,34 +417,38 @@ std::string Helm::AssistStatus(Time now) const {
     const std::optional<Pilot::Session>& session = pilot_.session();
     const bool assist = session && session->assist;
     if (!Online(*rover_, now)) {
-        return "Offline";
+        return "Not connected";
     }
     if (assist && session->manual) {
-        return "Manual";
+        return "You are steering";
     }
     if (!proposal_) {
         return "Starting";
     }
     if (assist) {
-        return proposal_->engagement == session->engagement ? proposal_->status : "Acquiring";
+        return proposal_->engagement == session->engagement ? proposal_->status : "Taking over";
     }
     if (!proposal_->ready) {
         return proposal_->status;
     }
-    return session && session->can_steer() ? "Off" : "Needs pilot";
+    return session && session->can_steer() ? "Off" : "Off until you drive";
 }
 
 void Helm::PublishState(Time now) {
     const std::optional<Pilot::Session>& session = pilot_.session();
     HelmState state{.at = now, .generation = rover_->generation};
-    state.motors = motors_.View(*rover_, now);
-    state.light = lights_.View(*rover_, now);
-    state.can_enable = GateAt(now).online && !session;
+    state.motor_request = motors_.pending();
+    state.motors_may_be_on = motors_.may_be_on() && !Reports(now);
+    state.can_start = Available(now) && Reports(now) && !session && state.motor_request == MotorRequest::kNone;
     state.strength_percent = pilot_.strength_percent();
     state.assist_limit_percent = pilot_.assist_limit_percent();
+    state.gear = gear_.view();
+    state.light = lights_.View(*rover_, now);
     if (session) {
-        state.enabled = true;
-        state.can_move = session->unlocked;
+        const bool still_held = session->unlocked && session->must_let_go && session->manual;
+        state.steering = true;
+        state.paused = session->paused.empty() && still_held ? "let go of all keys first" : session->paused;
+        state.can_move = session->unlocked && state.paused.empty();
         state.axes = session->axes;
         state.assist_on = session->assist;
         state.can_assist = session->can_steer() && PolicyReady(now);
@@ -375,12 +458,12 @@ void Helm::PublishState(Time now) {
         state.policy = proposal_ ? proposal_->source : "policy";
         state.assist_status = AssistStatus(now);
     }
-    if (rover_->connected && sent_ && sent_->generation == rover_->generation) {
-        state.sent = sent_->last;
-        state.last_directional_sent = sent_->last_directional;
+    if (problem_) {
+        state.problem = problem_->text;
     }
-    state.pilot_refusal = pilot_refusal_;
-    state.motor_refusal = motor_refusal_;
+    if (rover_->connected) {
+        state.sent = sent_;
+    }
     state_.Publish(std::move(state));
 }
 

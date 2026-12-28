@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <string>
 #include <utility>
 #include <variant>
 
@@ -18,6 +19,7 @@ constexpr Time kStaleCheckPeriod = 100ms;
 Telemetry::Telemetry(runtime::Setup& setup)
     : stream_(setup.ports, "stream", kStreamCapacity),
       state_(setup.ports, "state"),
+      attitude_(setup.ports, "attitude"),
       imu_(setup.ports, "imu"),
       records_(setup.ports, "records"),
       events_(setup.ports, "events") {}
@@ -55,9 +57,16 @@ void Telemetry::Handle(const RoverLost& lost, Time at) {
 
 void Telemetry::Handle(const RoverBytes& received, Time at) {
     ExpireStale(at);
+    // The board repeats its state all the time. Only a change is an event.
+    const auto value = [](const auto& report) { return report.value; };
+    auto unlocked = decoder_.state().board.motors_unlocked.transform(value);
+    auto gear = decoder_.state().board.speed_gear.transform(value);
     TelemetryRecord record = decoder_.Decode(received.bytes, at);
     // The state goes first: steering must never wait for the recording.
     PublishState();
+    for (const AttitudeSample& sample : decoder_.TakeAttitude()) {
+        attitude_.Publish(sample);
+    }
     for (const ImuSample& sample : decoder_.TakeImu()) {
         imu_.Publish(sample);
     }
@@ -69,8 +78,11 @@ void Telemetry::Handle(const RoverBytes& received, Time at) {
                                              .text = sample.row["text"],
                                              .severity = sample.row["severity"]}});
         }
-        if (sample.motors_locked) {
-            events_.Publish({at, BoardMotorStatus{.generation = record.generation, .locked = *sample.motors_locked}});
+        if (sample.motors_unlocked && std::exchange(unlocked, sample.motors_unlocked) != sample.motors_unlocked) {
+            events_.Publish({at, BoardMotorStatus{.generation = record.generation, .locked = !*unlocked}});
+        }
+        if (sample.speed_gear && std::exchange(gear, sample.speed_gear) != sample.speed_gear) {
+            events_.Publish({at, BoardSpeedGear{.generation = record.generation, .gear = std::string(Name(*gear))}});
         }
     }
     records_.Publish(std::move(record));

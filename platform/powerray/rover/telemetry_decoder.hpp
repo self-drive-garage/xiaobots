@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -28,16 +29,24 @@ public:
 
     const RoverState& state() const { return state_; }
 
-    /// The board's inertial measurements since the last call.
+    /// The board's measurements since the last call.
     std::vector<ImuSample> TakeImu() { return std::exchange(imu_, {}); }
+    std::vector<AttitudeSample> TakeAttitude() { return std::exchange(attitude_, {}); }
 
 private:
     void Handle(const mavlink::Frame& frame, Time at, TelemetryRecord& record);
+    /// Messages that say something about the rover, when its own board sends them.
+    void HandleBoard(const mavlink::Frame& frame, Time at, TelemetrySample& sample);
+    void HandleHeartbeat(const mavlink::Frame& frame, Time at, TelemetrySample& sample);
+    void HandlePvStatus(const mavlink::Frame& frame, Time at, TelemetrySample& sample);
+    void HandleBattery(const mavlink::Frame& frame, Time at, TelemetrySample& sample);
+    void HandleMotor(const mavlink::Frame& frame, Time at, TelemetrySample& sample);
+    void HandleAttitude(const mavlink::Frame& frame, Time at, TelemetrySample& sample);
+    void HandleDepth(const mavlink::Frame& frame, Time at, TelemetrySample& sample);
     void HandleManualControl(const mavlink::Frame& frame, Time at, TelemetrySample& sample);
-    void HandleCommand(const mavlink::Frame& frame, Time at, TelemetrySample& sample);
     void HandleStatusText(const mavlink::Frame& frame, Time at, TelemetrySample& sample);
     void HandleImu(const mavlink::Frame& frame, Time at, TelemetrySample& sample);
-    void MotorStop(Time at);
+    void ForgetBoard();
     void ForgetUnfinished();
     std::vector<TelemetryRecord::Read> Unfinished() const;
 
@@ -45,6 +54,8 @@ private:
     ImuTiming timing_;
     mavlink::Decoder decoder_;
     std::vector<ImuSample> imu_;
+    std::vector<AttitudeSample> attitude_;
+    std::optional<bool> feels_water_;  // the last flag of the board, which can be late
     /// The reads that the unfinished frame came from: where each ended in the stream.
     struct ReadEnd {
         std::uint64_t offset;

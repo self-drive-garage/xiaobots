@@ -54,8 +54,8 @@ TEST(SessionTest, KeepsRecordingWithoutTheCameraAndGoesOnInANewFile) {
     session.AddVideo(55us, Unit("key2", true));
     session.AddVideo(59us, Unit("end", false));
     const RecorderState::Saved result = session.Finish(60us);
-    EXPECT_EQ(result.detail, "partial · 0 candidates · 0 active · 0 marks · 1 camera interruption(s)");
-    EXPECT_TRUE(result.needs_review);
+    EXPECT_EQ(result.duration, 50us);
+    EXPECT_EQ(result.problems, std::vector<std::string>{"The video stopped once"});
 
     const std::filesystem::path& folder = session.folder();
     EXPECT_EQ(ReadFile(folder / "forward.ts"), "key1tail");
@@ -83,7 +83,8 @@ TEST(SessionTest, KeepsRecordingWithoutTheCameraAndGoesOnInANewFile) {
 
 TEST(SessionTest, SaysWhatWasRecordedAndWhere) {
     Session session(system::testing::NewFolder(), Dive());
-    session.Finish(20us);
+    EXPECT_EQ(session.Finish(20us).problems,
+              (std::vector<std::string>{"There is no video", "There is no motion data"}));
     const json manifest = ReadManifest(session.folder());
     EXPECT_EQ(manifest["schema"], "xiaobots.powerray.monitor.v1");
     EXPECT_EQ(manifest["mode"], "live");
@@ -140,9 +141,10 @@ TEST(SessionTest, LostEventsAndErrorsMakeADivePartial) {
         } else {
             session.AddError("disk was too slow");
         }
-        const std::string detail = session.Finish(35us).detail;
+        EXPECT_EQ(session.Finish(35us).problems,
+                  std::vector<std::string>{event ? "4 log entries were lost" : "disk was too slow"});
         const json manifest = ReadManifest(session.folder());
-        EXPECT_TRUE(detail.starts_with("partial")) << detail;
+        EXPECT_EQ(manifest["status"], "partial");
         EXPECT_EQ(manifest["control_events_dropped"], event ? 4 : 0);
         EXPECT_EQ(manifest["errors"], event ? json::array() : json({"disk was too slow"}));
     }

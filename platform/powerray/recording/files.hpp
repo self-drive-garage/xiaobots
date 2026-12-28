@@ -10,7 +10,7 @@
 
 namespace xiaobots::powerray {
 
-inline constexpr const char* kAppVersion = "1.0.0";
+inline constexpr const char* kAppVersion = "1.1.0";
 
 /// A name that sorts by time, such as "2026-12-06_15-38-20.123456Z".
 std::string FileStamp(runtime::UtcTime time);

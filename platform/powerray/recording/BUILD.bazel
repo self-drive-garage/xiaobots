@@ -13,14 +13,6 @@ cc_library(
 )
 
 cc_library(
-    name = "recording_gate",
-    srcs = ["recording_gate.cpp"],
-    hdrs = ["recording_gate.hpp"],
-    visibility = ["//visibility:private"],
-    deps = ["//platform/powerray/messages:rover"],
-)
-
-cc_library(
     name = "coverage",
     srcs = ["coverage.cpp"],
     hdrs = ["coverage.hpp"],
@@ -75,7 +67,6 @@ cc_library(
     srcs = ["recorder.cpp"],
     hdrs = ["recorder.hpp"],
     deps = [
-        ":recording_gate",
         ":session",
         "//platform/powerray/messages:camera",
         "//platform/powerray/messages:events",
@@ -120,17 +111,6 @@ cc_test(
     srcs = ["media_clock_test.cpp"],
     deps = [
         ":media_clock",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-    ],
-)
-
-cc_test(
-    name = "recording_gate_test",
-    size = "small",
-    srcs = ["recording_gate_test.cpp"],
-    deps = [
-        ":recording_gate",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
     ],

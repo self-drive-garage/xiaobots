@@ -22,6 +22,7 @@ cc_binary(
         "//robotics/runtime:executor",
         "//robotics/runtime:graph",
         "//robotics/runtime:stop_on_signal",
+        "//robotics/system:stay_awake",
     ],
 )
 

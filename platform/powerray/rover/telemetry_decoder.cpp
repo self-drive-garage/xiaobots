@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -16,6 +17,9 @@ using mavlink::Id;
 using nlohmann::json;
 using Payload = std::span<const std::uint8_t>;
 
+/// MAVLink's severity for a warning. Lower numbers are worse.
+constexpr std::uint8_t kWarning = 4;
+
 std::optional<float> Number(Payload payload, std::size_t offset) {
     const float value = ReadLittleEndian<float>(payload, offset);
     return std::isfinite(value) ? std::optional(value) : std::nullopt;
@@ -27,6 +31,14 @@ Vector3 Vector(Payload payload, std::size_t offset) {
 
 bool Finite(const Vector3& vector) {
     return std::ranges::all_of(vector, [](const auto& value) { return value.has_value(); });
+}
+
+/// A text in a field of fixed length. The board writes ASCII. Any other byte becomes a question
+/// mark, because neither JSON nor Lichtblick takes a text in an unknown encoding.
+std::string ReadText(Payload field) {
+    std::string text(field.begin(), std::ranges::find(field, 0));
+    std::ranges::replace_if(text, [](char c) { return (static_cast<unsigned char>(c) & 0x80U) != 0; }, '?');
+    return text;
 }
 
 std::string_view Trim(std::string_view text) {
@@ -56,19 +68,19 @@ void TelemetryDecoder::Connected(std::uint64_t connection, bool simulated) {
     const ImuReadout before = state_.imu;
     timing_ = {};
     ForgetUnfinished();
+    ForgetBoard();
     state_.connected = true;
     state_.connection = connection;
     state_.status = simulated ? "Simulated" : "Connected";
     ++state_.generation;
     state_.last_byte.reset();
-    state_.board = {};
     state_.imu = {.count = before.count, .source_gaps = before.source_gaps};
 }
 
 void TelemetryDecoder::Lost(const std::string& reason) {
     state_.connected = false;
-    state_.board = {};
     state_.status = "Reconnecting · " + reason;
+    ForgetBoard();
 }
 
 bool TelemetryDecoder::ExpireStale(Time now) {
@@ -76,9 +88,14 @@ bool TelemetryDecoder::ExpireStale(Time now) {
         return false;
     }
     ForgetUnfinished();
-    state_.board = {};
+    ForgetBoard();
     ++state_.generation;
     return true;
+}
+
+void TelemetryDecoder::ForgetBoard() {
+    state_.board = {};
+    feels_water_.reset();
 }
 
 TelemetryRecord TelemetryDecoder::Decode(std::span<const std::uint8_t> bytes, Time at) {
@@ -118,20 +135,12 @@ void TelemetryDecoder::ForgetUnfinished() {
     read_ends_.clear();
 }
 
-void TelemetryDecoder::MotorStop(Time at) {
-    ++state_.stop_events;
-    state_.board.motor_stop = at;
-    state_.board.echo_centered_since.reset();
-}
-
 void TelemetryDecoder::Handle(const mavlink::Frame& frame, Time at, TelemetryRecord& record) {
-    const Payload payload = frame.payload;
     const auto id = static_cast<std::uint8_t>(frame.id);
     const bool from_board = frame.sender == mavlink::kBoard;
-    BoardReports& board = state_.board;
     ++state_.message_counts[id];
     if (from_board) {
-        board.any_message = at;
+        state_.board.any_message = at;
     }
 
     const std::string type(mavlink::FindMessageType(id)->name);
@@ -143,123 +152,195 @@ void TelemetryDecoder::Handle(const mavlink::Frame& frame, Time at, TelemetryRec
                                    {"compid", frame.sender.component},
                                    {"connection", state_.connection},
                                    {"host_receive_us", at.count()}}};
-    json& row = sample.row;
     switch (frame.id) {
-        case Id::Heartbeat:
-            if (from_board) {
-                // The PowerRay uses the first bit of base_mode for depth hold.
-                board.heartbeat = at;
-                board.depth_hold = (payload[6] & 1U) != 0;
-                row["depth_hold"] = *board.depth_hold;
-            }
-            break;
         case Id::ManualControl:
             HandleManualControl(frame, at, sample);
-            break;
-        case Id::PvStatus:
-            if (from_board && payload[14] <= 100) {
-                board.light_percent = {payload[14], at};
-                row["light_percent"] = payload[14];
-            }
-            break;
-        case Id::EscInfo:
-            if (from_board && payload[38] < board.motor_rpm.size()) {
-                const auto rpm = ReadLittleEndian<std::uint16_t>(payload, 32);
-                board.motor_rpm[payload[38]] = {rpm, at};
-                row["esc_index"] = payload[38];
-                row["rpm_c"] = rpm;
-            }
-            break;
-        case Id::PvCommand:
-            HandleCommand(frame, at, sample);
-            break;
-        case Id::StatusText:
-            HandleStatusText(frame, at, sample);
             break;
         case Id::HighresImu:
             HandleImu(frame, at, sample);
             break;
-        case Id::Attitude: {
-            const Vector3 angles = Vector(payload, 4);
-            if (from_board) {
-                board.roll_rad = angles[0].transform([&](float roll) { return Report<float>{roll, at}; });
-            }
-            row["source_boot_ms"] = ReadLittleEndian<std::uint32_t>(payload, 0);
-            row["roll_pitch_yaw_rad"] = angles;
-            row["body_rates_rad_s"] = Vector(payload, 16);
+        case Id::StatusText:
+            HandleStatusText(frame, at, sample);
             break;
-        }
-        case Id::LocalPositionNed:
-            row["source_boot_ms"] = ReadLittleEndian<std::uint32_t>(payload, 0);
-            row["ned_position_m"] = Vector(payload, 4);
-            row["ned_velocity_m_s"] = Vector(payload, 16);
-            row["pose_reference"] = "unverified";
-            break;
-        case Id::Altitude:
-            row["source_time_us"] = ReadLittleEndian<std::uint64_t>(payload, 0);
-            row["absolute_pressure_kpa_candidate"] = Number(payload, 24);
+        case Id::PvCommand:
+            sample.row["command"] = ReadLittleEndian<std::uint16_t>(frame.payload, 0);
+            sample.row["board_echo"] = from_board;
             break;
         default:
+            if (from_board) {
+                HandleBoard(frame, at, sample);
+            }
             break;
     }
     record.samples.push_back(std::move(sample));
 }
 
-void TelemetryDecoder::HandleManualControl(const mavlink::Frame& frame, Time at, TelemetrySample& sample) {
-    const StickReport sticks = StickReport::FromPayload(frame.payload, at);
-    const std::uint8_t target = frame.payload[10];
-    const bool from_board = frame.sender == mavlink::kBoard;
-    const bool echo = from_board && target == mavlink::kBoard.system;
-    sample.row["wire_axes"] = {
-        {"x", sticks.axes[0]}, {"y", sticks.axes[1]}, {"z", sticks.axes[2]}, {"r", sticks.axes[3]}};
-    sample.row["buttons"] = sticks.buttons;
-    sample.row["target"] = target;
-    sample.row["board_echo"] = echo;
-
-    BoardReports& board = state_.board;
-    if (echo) {
-        const bool continuous = board.stick_echo && at - board.stick_echo->at <= kStickFresh;
-        if (!sticks.centered()) {
-            board.echo_centered_since.reset();
-        } else if (!continuous || !board.echo_centered_since) {
-            board.echo_centered_since = at;
-        }
-        if (sticks.directional()) {
-            board.last_directional_echo = sticks;
-        }
-        board.stick_echo = sticks;
-    } else if (from_board) {
-        board.echo_centered_since.reset();
+void TelemetryDecoder::HandleBoard(const mavlink::Frame& frame, Time at, TelemetrySample& sample) {
+    switch (frame.id) {
+        case Id::Heartbeat:
+            HandleHeartbeat(frame, at, sample);
+            break;
+        case Id::PvStatus:
+            HandlePvStatus(frame, at, sample);
+            break;
+        case Id::SysStatus:
+            HandleBattery(frame, at, sample);
+            break;
+        case Id::EscInfo:
+            HandleMotor(frame, at, sample);
+            break;
+        case Id::Attitude:
+            HandleAttitude(frame, at, sample);
+            break;
+        case Id::LocalPositionNed:
+            HandleDepth(frame, at, sample);
+            break;
+        case Id::Altitude:
+            // At the surface it reads the weather's air pressure, and 10 kPa more per meter below.
+            sample.row["source_time_us"] = ReadLittleEndian<std::uint64_t>(frame.payload, 0);
+            sample.row["absolute_pressure_kpa"] = Number(frame.payload, 24);
+            break;
+        default:
+            break;
     }
 }
 
-void TelemetryDecoder::HandleCommand(const mavlink::Frame& frame, Time at, TelemetrySample& sample) {
-    const auto command = ReadLittleEndian<std::uint16_t>(frame.payload, 0);
-    const bool from_board = frame.sender == mavlink::kBoard;
-    sample.row["command"] = command;
-    sample.row["board_echo"] = from_board;
-    if (!from_board) {
+void TelemetryDecoder::HandleHeartbeat(const mavlink::Frame& frame, Time at, TelemetrySample& sample) {
+    // The PowerRay uses the first bit of base_mode for depth hold. custom_mode has the number
+    // of the speed gear, as in the command that changes it.
+    const auto gear = ReadLittleEndian<std::uint32_t>(frame.payload, 0);
+    BoardReports& board = state_.board;
+    board.heartbeat = at;
+    board.depth_hold = (frame.payload[6] & 1U) != 0;
+    sample.row["depth_hold"] = *board.depth_hold;
+    sample.row["custom_mode"] = gear;
+    board.speed_gear.reset();
+    if (gear < kSpeedGears.size()) {
+        board.speed_gear = {kSpeedGears[gear], at};
+        sample.speed_gear = kSpeedGears[gear];
+        sample.row["speed_gear"] = Name(kSpeedGears[gear]);
+    }
+}
+
+void TelemetryDecoder::HandlePvStatus(const mavlink::Frame& frame, Time at, TelemetrySample& sample) {
+    const std::uint8_t light = frame.payload[14];
+    const std::uint8_t unlocked = frame.payload[16];
+    BoardReports& board = state_.board;
+    if (light <= 100) {
+        board.light_percent = {light, at};
+        sample.row["light_percent"] = light;
+    }
+    if (unlocked > 1) {
         return;
     }
-    if (command == mavlink::kLockCommand) {
-        MotorStop(at);
+    const bool was_unlocked = board.motors_unlocked && board.motors_unlocked->value;
+    board.motors_unlocked = {unlocked == 1, at};
+    sample.motors_unlocked = unlocked == 1;
+    sample.row["motors_unlocked"] = unlocked == 1;
+    if (unlocked == 1 && !was_unlocked) {
+        // It refuses to unlock out of the water, so an older report of that is no longer true.
+        board.refusal.reset();
+        if (board.in_water && !board.in_water->value) {
+            board.in_water.reset();
+        }
     }
-    // The handset can ask for the opposite of what was last reported. That makes the old
-    // report worthless, but it does not confirm the new state either.
-    std::optional<Report<bool>>& locked = state_.board.locked;
-    const bool contradicts = locked && ((command == mavlink::kUnlockCommand && locked->value) ||
-                                        (command == mavlink::kLockCommand && !locked->value));
-    if (contradicts) {
-        locked.reset();
-        sample.row["prior_lock_report_invalidated"] = true;
+}
+
+void TelemetryDecoder::HandleBattery(const mavlink::Frame& frame, Time at, TelemetrySample& sample) {
+    const auto millivolts = ReadLittleEndian<std::uint16_t>(frame.payload, 14);
+    const auto centiamperes = ReadLittleEndian<std::int16_t>(frame.payload, 16);
+    const auto percent = static_cast<std::int8_t>(frame.payload[30]);
+    // MAVLink marks what is not known with the highest voltage, and with -1 for the others.
+    Battery battery;
+    if (millivolts != std::numeric_limits<std::uint16_t>::max()) {
+        battery.volts = millivolts / 1000.0;
+    }
+    if (centiamperes >= 0) {
+        battery.amps = centiamperes / 100.0;
+    }
+    if (percent >= 0) {
+        battery.percent = percent;
+    }
+    state_.board.battery = {battery, at};
+    sample.row["battery_volts"] = battery.volts;
+    sample.row["battery_amps"] = battery.amps;
+    sample.row["battery_percent"] = battery.percent;
+}
+
+void TelemetryDecoder::HandleMotor(const mavlink::Frame& frame, Time at, TelemetrySample& sample) {
+    const std::uint8_t index = frame.payload[38];
+    if (index >= state_.board.motors.size()) {
+        return;
+    }
+    const MotorReadout motor{.rpm = ReadLittleEndian<std::uint16_t>(frame.payload, 32),
+                             .amps_candidate = Number(frame.payload, 8)};
+    state_.board.motors[index] = {motor, at};
+    sample.row["esc_index"] = index;
+    sample.row["rpm_c"] = motor.rpm;
+    sample.row["volts"] = Number(frame.payload, 0);
+    sample.row["amps_candidate"] = motor.amps_candidate;
+}
+
+void TelemetryDecoder::HandleAttitude(const mavlink::Frame& frame, Time at, TelemetrySample& sample) {
+    const auto source_ms = ReadLittleEndian<std::uint32_t>(frame.payload, 0);
+    const Vector3 angles = Vector(frame.payload, 4);
+    const Vector3 rates = Vector(frame.payload, 16);
+    sample.row["source_boot_ms"] = source_ms;
+    sample.row["roll_pitch_yaw_rad"] = angles;
+    sample.row["body_rates_rad_s"] = rates;
+    state_.board.attitude.reset();
+    if (Finite(angles) && rates[2]) {
+        const Attitude attitude{
+            .roll_rad = *angles[0], .pitch_rad = *angles[1], .yaw_rad = *angles[2], .yaw_rate_rad_s = *rates[2]};
+        state_.board.attitude = {attitude, at};
+        attitude_.push_back({.at = at, .generation = state_.generation, .source_ms = source_ms, .attitude = attitude});
+    }
+}
+
+void TelemetryDecoder::HandleDepth(const mavlink::Frame& frame, Time at, TelemetrySample& sample) {
+    // MAVLink has a position and a velocity in this message, but this board does not know
+    // either. It sends the depth in place of the speed downwards, and whether it feels water
+    // in place of the speed to the east. Dives to 2.5 m showed that, next to the pressure.
+    const std::optional<float> depth = Number(frame.payload, 24);
+    const std::optional<float> water = Number(frame.payload, 20);
+    BoardReports& board = state_.board;
+    sample.row["source_boot_ms"] = ReadLittleEndian<std::uint32_t>(frame.payload, 0);
+    sample.row["depth_m"] = depth;
+    sample.row["water_flag"] = water;
+    if (depth) {
+        board.depth_m = {*depth, at};
+    }
+    if (water) {
+        // The flag can stay off for a minute after the rover went in. When it goes off again,
+        // the rover really came out.
+        const bool feels_water = *water > 0.5F;
+        const std::optional<bool> before = std::exchange(feels_water_, feels_water);
+        if (before != feels_water && (feels_water || before)) {
+            board.in_water = {feels_water, at};
+        }
+    }
+}
+
+void TelemetryDecoder::HandleManualControl(const mavlink::Frame& frame, Time at, TelemetrySample& sample) {
+    const std::uint8_t target = frame.payload[10];
+    const bool echo = frame.sender == mavlink::kBoard && target == mavlink::kBoard.system;
+    const auto axis = [&](std::size_t index) { return ReadLittleEndian<std::int16_t>(frame.payload, 2 * index); };
+    sample.row["wire_axes"] = {{"x", axis(0)}, {"y", axis(1)}, {"z", axis(2)}, {"r", axis(3)}};
+    sample.row["buttons"] = ReadLittleEndian<std::uint16_t>(frame.payload, 8);
+    sample.row["target"] = target;
+    sample.row["board_echo"] = echo;
+    if (echo) {
+        const Motion motion = mavlink::ReadStickEcho(frame.payload);
+        state_.board.stick_echo = {.at = at, .motion = motion};
+        sample.row["motion"] = {{"forward", motion.forward}, {"right", motion.right}, {"up", motion.up}};
     }
 }
 
 void TelemetryDecoder::HandleStatusText(const mavlink::Frame& frame, Time at, TelemetrySample& sample) {
     const Payload payload = frame.payload;
-    const auto end = std::ranges::find(payload.begin() + 1, payload.end(), 0);
-    const std::string text(payload.begin() + 1, end);
-    sample.row["severity"] = payload[0];
+    const std::uint8_t severity = payload[0];
+    const std::string text = ReadText(payload.subspan(1));
+    sample.row["severity"] = severity;
     sample.row["text"] = text;
     if (frame.sender != mavlink::kBoard) {
         return;
@@ -268,16 +349,13 @@ void TelemetryDecoder::HandleStatusText(const mavlink::Frame& frame, Time at, Te
     BoardReports& board = state_.board;
     const std::string_view event = WithoutTime(Trim(text));
     const auto is = [event](auto... names) { return ((event == names) || ...); };
-    if (is("MANUAL CONTROL LOST", "OUT OF WATER", "NOT INTO WATER", "NOT ACTIVATED")) {
-        MotorStop(at);
+    if (severity <= kWarning) {
+        board.warning = {std::string(event), at};
     }
-    // Only these two texts say something about the motors. The board also reports regained
-    // control and echoes sticks while they are locked.
-    if (is("ARM BOOT", "MANUAL CONTROL LOST")) {
-        const bool locked = is("MANUAL CONTROL LOST");
-        board.locked = {locked, at};
-        sample.motors_locked = locked;
-        sample.row["thrusters_locked"] = locked;
+    if (is("MANUAL CONTROL LOST")) {
+        board.sticks_lost = {true, at};
+    } else if (event.starts_with("MANUAL CONTROL REGAINED")) {
+        board.sticks_lost = {false, at};
     }
     if (is("OUT OF WATER", "NOT INTO WATER", "IN WATER", "INTO WATER")) {
         const bool wet = is("IN WATER", "INTO WATER");
@@ -285,7 +363,7 @@ void TelemetryDecoder::HandleStatusText(const mavlink::Frame& frame, Time at, Te
         sample.row["in_water"] = wet;
     }
     if (is("NOT INTO WATER", "NOT ACTIVATED")) {
-        board.rejection = {std::string(event), at};
+        board.refusal = {std::string(event), at};
         sample.row["rejection_reason"] = event;
     }
 }

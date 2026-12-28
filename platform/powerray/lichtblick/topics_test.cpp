@@ -1,5 +1,6 @@
 #include "platform/powerray/lichtblick/topics.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <fstream>
@@ -20,6 +21,7 @@
 #include "platform/powerray/messages/control.hpp"
 #include "platform/powerray/messages/events.hpp"
 #include "platform/powerray/messages/little_endian.hpp"
+#include "platform/powerray/rover/board_messages.hpp"
 #include "platform/powerray/rover/mavlink.hpp"
 #include "platform/powerray/rover/telemetry_decoder.hpp"
 #include "platform/powerray/rover/testing_frames.hpp"
@@ -29,6 +31,7 @@ namespace xiaobots::powerray {
 namespace {
 
 using namespace std::chrono_literals;
+namespace board = mavlink::board;
 using mavlink::Id;
 using nlohmann::json;
 using ::testing::ElementsAre;
@@ -113,16 +116,17 @@ Bytes Payload(const std::vector<float>& numbers, Bytes payload) {
 TEST(TopicsTest, TelemetryHasUnitsAndSaysWhatIsUnknown) {
     using testing::BoardFrame;
     constexpr float kNone = std::numeric_limits<float>::quiet_NaN();
-    Bytes motor(40);
-    motor[32] = 0xdc;  // 1500 rpm
-    motor[33] = 0x05;
-    motor[38] = 2;
-    Bytes bytes = testing::Imu(5'000'000, 0.5F);
+    board::Message imu = board::Imu({.source_us = 5'000'000, .angular_velocity = {0.0F, 0.0F, 0.5F}});
+    std::ranges::copy(Payload({24.0F}, {}), imu.payload.begin() + 56);  // Its temperature.
+    Bytes bytes = BoardFrame(imu);
     bytes.append_range(BoardFrame(Id::Attitude, Payload({std::numbers::pi_v<float>, kNone, -0.5F, 0, 0, 0}, Bytes(4))));
-    bytes.append_range(BoardFrame(Id::LocalPositionNed, Payload({1, 2, 3, 0.1F, 0.2F, 0.3F}, Bytes(4))));
-    bytes.append_range(BoardFrame(Id::Altitude, Payload({0, 0, 0, 0, 101.5F, 0}, Bytes(8))));
-    bytes.append_range(BoardFrame(Id::EscInfo, motor));
-    bytes.append_range(testing::Sticks({100, -200, 1000, 0}));
+    bytes.append_range(testing::DepthReport(2.5F));
+    bytes.append_range(BoardFrame(board::PressureReport(126.5F, 1)));
+    bytes.append_range(BoardFrame(board::BatteryStatus({.volts = 16.5, .amps = {}, .percent = 91})));
+    bytes.append_range(BoardFrame(board::MotorStatus(2, {.rpm = 1500, .amps_candidate = 7.0F})));
+    bytes.append_range(testing::PvStatus(true, 100));
+    bytes.append_range(testing::Heartbeat(SpeedGear::kHigh));
+    bytes.append_range(BoardFrame(board::StickEcho({.forward = 1000, .right = -200, .up = 100})));
     bytes.append_range(testing::Sticks({500, 0, 0, 0}, 0, 2, mavlink::kLaptop));
 
     TelemetryDecoder decoder;
@@ -134,16 +138,19 @@ TEST(TopicsTest, TelemetryHasUnitsAndSaysWhatIsUnknown) {
         EXPECT_EQ(message.utc_ns, topics.UtcNanoseconds(1500ms));
         EXPECT_TRUE(found.emplace(message.topic, Fields(message)).second) << message.topic << " came twice";
     }
-    ASSERT_EQ(found.size(), 6U);
+    ASSERT_EQ(found.size(), 9U);
     EXPECT_EQ(found["/rover/imu"]["source_time_us"], "5000000");
     EXPECT_EQ(found["/rover/imu"]["angular_velocity_rad_s"], (json{{"x", 0.0}, {"y", 0.0}, {"z", 0.5}}));
     EXPECT_EQ(found["/rover/imu"]["temperature_c"], 24.0);
     EXPECT_EQ(found["/rover/attitude"]["roll_deg"], 180.0);
     EXPECT_EQ(found["/rover/attitude"]["pitch_deg"], "NaN");
     EXPECT_NEAR(found["/rover/attitude"]["yaw_deg"].get<double>(), -28.65, 0.01);
-    EXPECT_EQ(found["/rover/position"]["ned_position_m"], (json{{"x", 1.0}, {"y", 2.0}, {"z", 3.0}}));
-    EXPECT_EQ(found["/rover/pressure"]["absolute_pressure_kpa_candidate"], 101.5);
-    EXPECT_EQ(found["/rover/motor_2"]["rpm"], 1500);
+    EXPECT_EQ(found["/rover/depth"], (json{{"depth_m", 2.5}, {"feels_water", 1.0}}));
+    EXPECT_EQ(found["/rover/pressure"]["absolute_pressure_kpa"], 126.5);
+    EXPECT_EQ(found["/rover/battery"], (json{{"volts", 16.5}, {"amps", "NaN"}, {"percent", 91.0}}));
+    EXPECT_EQ(found["/rover/motor/vertical"], (json{{"rpm", 1500}, {"amps_candidate", 7.0}}));
+    EXPECT_EQ(found["/rover/status"], (json{{"motors", "unlocked"}, {"light_percent", 100}}));
+    EXPECT_EQ(found["/rover/mode"], (json{{"speed_gear", "high"}, {"depth_hold", false}}));
     EXPECT_EQ(found["/sticks/echoed"],
               (json{{"forward_percent", 100.0}, {"right_percent", -20.0}, {"up_percent", 10.0}}));
 }
@@ -177,12 +184,12 @@ TEST(TopicsTest, EventsAreALogWithLevels) {
 
 TEST(TopicsTest, TheHelmComesWithEveryChangeAndOnceASecond) {
     Topics topics(kStart);
-    HelmState helm{.motors = {.label = "Unlocked"}, .enabled = true, .strength_percent = 25};
+    HelmState helm{.steering = true, .strength_percent = 25};
     std::vector<std::pair<std::string, int>> times;
     for (helm.at = 0ms; helm.at < 2500ms; helm.at += 25ms) {
         helm.light.on = helm.at >= 300ms;
         if (helm.at == 100ms || helm.at == 200ms) {
-            helm.sent = StickReport{.at = helm.at, .axes = {0, 250, -500, 0}};
+            helm.sent = StickReport{.at = helm.at, .motion = {.forward = -500, .right = 250}};
         }
         topics.Add(helm);
         for (const TopicMessage& message : topics.Take()) {
@@ -191,10 +198,11 @@ TEST(TopicsTest, TheHelmComesWithEveryChangeAndOnceASecond) {
                 EXPECT_EQ(Fields(message),
                           (json{{"forward_percent", -50.0}, {"right_percent", 25.0}, {"up_percent", 0.0}}));
             } else {
-                EXPECT_EQ(Fields(message), (json{{"motors", "Unlocked"},
-                                                 {"pilot_enabled", true},
-                                                 {"policy_enabled", false},
+                EXPECT_EQ(Fields(message), (json{{"steering", true},
+                                                 {"paused", ""},
+                                                 {"policy_on", false},
                                                  {"stick_strength_percent", 25},
+                                                 {"speed_gear", "medium"},
                                                  {"light_on", helm.light.on}}));
             }
         }
@@ -205,22 +213,22 @@ TEST(TopicsTest, TheHelmComesWithEveryChangeAndOnceASecond) {
 
 TEST(TopicsTest, AnUnknownHeadingLeavesAGap) {
     Topics topics(kStart);
-    topics.Add(HeadingEstimate{.at = 1s, .calibrated = true, .valid = true, .yaw_deg = 12.5F, .rate_deg_s = -3.0F});
-    topics.Add(HeadingEstimate{.at = 2s, .calibrated = true, .valid = false, .yaw_deg = 12.5F, .rate_deg_s = -3.0F});
+    topics.Add(HeadingEstimate{.at = 1s, .valid = true, .yaw_deg = 12.5F, .rate_deg_s = -3.0F});
+    topics.Add(HeadingEstimate{.at = 2s, .valid = false, .yaw_deg = 12.5F, .rate_deg_s = -3.0F});
     topics.Add(MotionProposal{.at = 3s,
                               .engagement = 1,
                               .ready = true,
                               .motion = {.right = -150},
                               .error_deg = {},
                               .source = "heading_hold",
-                              .status = "Acquiring"});
+                              .status = "Turning left"});
     EXPECT_THAT(
         TakeAll(topics),
         ElementsAre(Pair("/heading", json{{"yaw_deg", 12.5}, {"rate_deg_s", -3.0}}),
                     Pair("/heading", json{{"yaw_deg", "NaN"}, {"rate_deg_s", "NaN"}}),
                     Pair("/policy",
                          json{{"name", "heading_hold"},
-                              {"status", "Acquiring"},
+                              {"status", "Turning left"},
                               {"ready", true},
                               {"engaged", true},
                               {"sticks", json{{"forward_percent", 0.0}, {"right_percent", -15.0}, {"up_percent", 0.0}}},
@@ -231,14 +239,15 @@ TEST(TopicsTest, AnUnknownHeadingLeavesAGap) {
 TEST(TopicsTest, TheLayoutForLichtblickOnlyShowsWhatExists) {
     using testing::BoardFrame;
     Bytes bytes = testing::Imu(1, 0);
-    bytes.append_range(BoardFrame(Id::Attitude, Bytes(28)));
-    bytes.append_range(BoardFrame(Id::Altitude, Bytes(32)));
-    for (std::uint8_t motor = 0; motor < 3; ++motor) {
-        Bytes info(40);
-        info[38] = motor;
-        bytes.append_range(BoardFrame(Id::EscInfo, info));
+    bytes.append_range(testing::AttitudeReport({}));
+    bytes.append_range(testing::DepthReport(0.0F));
+    bytes.append_range(BoardFrame(board::BatteryStatus({})));
+    for (std::uint8_t motor = 0; motor < kMotorNames.size(); ++motor) {
+        bytes.append_range(BoardFrame(board::MotorStatus(motor, {})));
     }
-    bytes.append_range(testing::Sticks({}));
+    bytes.append_range(testing::PvStatus(false));
+    bytes.append_range(testing::Heartbeat());
+    bytes.append_range(BoardFrame(board::StickEcho({})));
     TelemetryDecoder decoder;
     decoder.Connected(1);
     Topics topics(kStart);

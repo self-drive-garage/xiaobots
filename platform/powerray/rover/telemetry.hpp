@@ -10,7 +10,8 @@
 namespace xiaobots::powerray {
 
 /// Decodes the rover's stream for everything else: the state for the helm and the window,
-/// inertial data for estimators, and complete records for the recording.
+/// attitude and inertial data for estimators and policies, and complete records for the
+/// recording.
 class Telemetry final : public runtime::Component {
 public:
     explicit Telemetry(runtime::Setup& setup);
@@ -28,6 +29,7 @@ private:
 
     runtime::Queue<RoverStream> stream_;
     runtime::Output<RoverState> state_;
+    runtime::Output<AttitudeSample> attitude_;
     runtime::Output<ImuSample> imu_;
     runtime::Output<TelemetryRecord> records_;
     runtime::Output<Event> events_;

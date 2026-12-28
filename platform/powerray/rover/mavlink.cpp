@@ -32,7 +32,15 @@ constexpr std::array kReceivedTypes = {
 };
 
 // Only ever sent to the rover.
-constexpr MessageType kLightControl{Id::PvLightControl, 4, 55, "PV_LIGHT_CONTROL"};
+constexpr std::array kSentTypes = {
+    MessageType{Id::SetMode, 6, 89, "SET_MODE"},
+    MessageType{Id::PvLightControl, 4, 55, "PV_LIGHT_CONTROL"},
+};
+
+const MessageType* Find(std::span<const MessageType> types, Id id) {
+    const auto found = std::ranges::find(types, id, &MessageType::id);
+    return found == types.end() ? nullptr : &*found;
+}
 
 std::int16_t LimitToTravel(std::int16_t value) { return std::clamp<std::int16_t>(value, -1000, 1000); }
 
@@ -42,10 +50,7 @@ Bytes FromLaptop(std::uint8_t sequence, Id id, const Bytes& payload) {
 
 }  // namespace
 
-const MessageType* FindMessageType(std::uint8_t id) {
-    const auto found = std::ranges::find(kReceivedTypes, static_cast<Id>(id), &MessageType::id);
-    return found == kReceivedTypes.end() ? nullptr : &*found;
-}
+const MessageType* FindMessageType(std::uint8_t id) { return Find(kReceivedTypes, static_cast<Id>(id)); }
 
 std::uint16_t Checksum(std::span<const std::uint8_t> bytes, std::uint8_t extra) {
     unsigned crc = 0xffff;
@@ -62,12 +67,17 @@ std::uint16_t Checksum(std::span<const std::uint8_t> bytes, std::uint8_t extra) 
 }
 
 Bytes Encode(const Frame& frame) {
-    const auto id = static_cast<std::uint8_t>(frame.id);
-    const MessageType* type = frame.id == Id::PvLightControl ? &kLightControl : FindMessageType(id);
+    const MessageType* sent = Find(kSentTypes, frame.id);
+    const MessageType* type = sent != nullptr ? sent : Find(kReceivedTypes, frame.id);
     if (type == nullptr || type->length != frame.payload.size()) {
         throw std::invalid_argument("unknown message type or wrong length");
     }
-    Bytes bytes = {kStart, type->length, frame.sequence, frame.sender.system, frame.sender.component, id};
+    Bytes bytes = {kStart,
+                   type->length,
+                   frame.sequence,
+                   frame.sender.system,
+                   frame.sender.component,
+                   static_cast<std::uint8_t>(frame.id)};
     bytes.insert(bytes.end(), frame.payload.begin(), frame.payload.end());
     AppendLittleEndian(bytes, Checksum(std::span(bytes).subspan(1), type->checksum_extra));
     return bytes;
@@ -89,6 +99,19 @@ Bytes EncodeSticks(std::uint8_t sequence, const Motion& motion) {
     return FromLaptop(sequence, Id::ManualControl, payload);
 }
 
+Motion ReadSticks(std::span<const std::uint8_t> payload) {
+    return {.forward = ReadLittleEndian<std::int16_t>(payload, 4),
+            .right = ReadLittleEndian<std::int16_t>(payload, 2),
+            .up = ReadLittleEndian<std::int16_t>(payload, 0)};
+}
+
+Motion ReadStickEcho(std::span<const std::uint8_t> payload) {
+    // Forward is on x, up on z and right on r, as MAVLink describes this message.
+    return {.forward = ReadLittleEndian<std::int16_t>(payload, 0),
+            .right = ReadLittleEndian<std::int16_t>(payload, 6),
+            .up = ReadLittleEndian<std::int16_t>(payload, 4)};
+}
+
 Bytes EncodeHeartbeat(std::uint8_t sequence) {
     // The same ground station heartbeat as the ROS 2 driver sends while piloting.
     return FromLaptop(sequence, Id::Heartbeat, {0, 0, 0, 0, 6, 0, 0x81, 0, 3});
@@ -98,6 +121,15 @@ Bytes EncodeMotorLock(std::uint8_t sequence, bool locked) {
     Bytes payload;
     AppendLittleEndian(payload, locked ? kLockCommand : kUnlockCommand);
     return FromLaptop(sequence, Id::PvCommand, payload);
+}
+
+Bytes EncodeSpeedGear(std::uint8_t sequence, SpeedGear gear) {
+    constexpr std::uint8_t kKeepOtherModes = 0xff;
+    Bytes payload;
+    AppendLittleEndian(payload, static_cast<std::uint32_t>(gear));
+    payload.push_back(kRoverSystem);
+    payload.push_back(kKeepOtherModes);
+    return FromLaptop(sequence, Id::SetMode, payload);
 }
 
 Bytes EncodeLight(std::uint8_t sequence, bool on) {

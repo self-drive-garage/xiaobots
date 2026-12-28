@@ -24,6 +24,9 @@ constexpr const char* kRoverAddress = "192.168.1.12:20002";
 constexpr auto kLongestWait = 100ms;  // for one read, write or look at a new connection
 constexpr Time kConnectTimeout = 3s;
 constexpr Time kRetryPause = 1s;
+/// A rover that is switched off does not close the connection. It is only silent, and in the
+/// dives so far that never lasted longer than 1.3 seconds.
+constexpr Time kLongestSilence = 10s;
 
 }  // namespace
 
@@ -91,6 +94,7 @@ void TcpRover::Connect(Time now) {
     if (system::FinishConnecting(connecting_, kLongestWait)) {
         link_ = std::make_shared<Link>(std::exchange(connecting_, {}));
         ++connections_;
+        last_heard_ = clock_.Now();
         stream_.Publish({clock_.Now(), RoverConnected{.connection = connections_, .simulated = false}});
         writer_.Publish(RoverWriter{.connection = connections_, .link = link_});
     } else if (clock_.Now() >= deadline_) {
@@ -102,8 +106,12 @@ void TcpRover::Read() {
     std::array<std::uint8_t, 16'384> buffer;  // NOLINT: filled below.
     const std::optional<std::size_t> count = system::Receive(link_->socket(), buffer);
     if (!count) {
+        if (clock_.Now() - last_heard_ >= kLongestSilence) {
+            throw std::runtime_error("The rover has been silent for too long");
+        }
         return;
     }
+    last_heard_ = clock_.Now();
     if (*count == 0) {
         throw std::runtime_error(link_->closed_by_writer() ? "Sending to the rover failed"
                                                            : "The rover closed the connection");
@@ -113,7 +121,10 @@ void TcpRover::Read() {
 
 void TcpRover::Lose(const std::string& reason) {
     connecting_.Close();
-    link_.reset();
+    if (link_ != nullptr) {
+        link_->Close();  // The helm may hold on to it until there is a new one.
+        link_.reset();
+    }
     next_attempt_ = clock_.Now() + kRetryPause;
     stream_.Publish({clock_.Now(), RoverLost{reason}});
 }

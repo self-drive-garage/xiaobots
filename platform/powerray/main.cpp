@@ -19,6 +19,7 @@
 #include "robotics/runtime/executor.hpp"
 #include "robotics/runtime/graph.hpp"
 #include "robotics/runtime/stop_on_signal.hpp"
+#include "robotics/system/stay_awake.hpp"
 
 namespace xiaobots::powerray {
 namespace {
@@ -28,6 +29,8 @@ void Run(const runtime::DagSpec& dag) {
     const runtime::StopOnSignal signals(stop);
     const runtime::Registry components = Components(OpenDesktopWindow);
     if (dag.clock == runtime::ClockKind::Real) {
+        // While the handset or the policy steers, nobody touches the computer, perhaps for minutes.
+        const system::StayAwake awake("The PowerRay app is open");
         const runtime::SteadyClock clock;
         runtime::Graph graph(dag, components, clock, stop);
         runtime::RunRealTime(graph, clock, stop);

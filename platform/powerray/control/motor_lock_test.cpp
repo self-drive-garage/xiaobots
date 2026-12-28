@@ -9,181 +9,157 @@ namespace {
 
 using namespace std::chrono_literals;
 
-RoverState Connected(Time now) {
-    RoverState rover{.status = "Connected", .connected = true, .connection = 1, .generation = 1};
-    rover.board.heartbeat = now;
-    return rover;
-}
-
-// Echoes prove an unlock only together with our own centered sticks, for two seconds after
-// the unlock was really sent.
-class EchoProofTest : public ::testing::Test {
+class MotorLockTest : public ::testing::Test {
 protected:
-    EchoProofTest() {
-        rover.board.stick_echo = StickReport{.at = kNow};
-        rover.board.echo_centered_since = 100us;
-    }
-    bool Permitted(Time now, const MotorLock::OwnSticks& sticks) {
-        motors.Update(rover, now, sticks);
-        return motors.View(rover, now).motion_permitted;
-    }
-    void SendUnlock() {
-        motors.Update(rover, 400us, own);
-        motors.Request(false, 400us);
-        EXPECT_EQ(motors.TakeRequest(rover, 400us, own), false);
+    /// The rover's newest report. It is alive as long as it reports anything.
+    void Report(bool unlocked, Time at) {
+        rover.board.heartbeat = at;
+        rover.board.motors_unlocked = {unlocked, at};
     }
 
-    static constexpr Time kNow = 3100ms;
+    RoverState rover{.status = "Connected", .connected = true, .connection = 1, .generation = 1};
     MotorLock motors;
-    RoverState rover = Connected(kNow);
-    MotorLock::OwnSticks own{.session = 7, .centered = MotorLock::OwnSticks::Span{100us, kNow}};
 };
 
-TEST_F(EchoProofTest, NeedsAnUnlockThatWasSentCompletely) {
-    EXPECT_FALSE(Permitted(kNow, own));
-    SendUnlock();
-    EXPECT_FALSE(Permitted(kNow, own));
-    motors.Written(1s);
-    EXPECT_TRUE(Permitted(kNow, own));
-    EXPECT_EQ(motors.View(rover, kNow).label, "Steering ready");
-    EXPECT_EQ(motors.View(rover, kNow).locked, std::nullopt);
+TEST_F(MotorLockTest, ALockReplacesAnUnlockAndEachRequestIsSentOnce) {
+    Report(false, 1s);
+    motors.Request(false, 1, 1s);
+    EXPECT_EQ(motors.pending(), MotorRequest::kUnlock);
+    motors.Request(true, 1, 1s);
+    EXPECT_EQ(motors.pending(), MotorRequest::kLock);
+    EXPECT_EQ(motors.TakeRequest(1s), true);
+    EXPECT_EQ(motors.TakeRequest(1s), std::nullopt);
 }
 
-TEST_F(EchoProofTest, NeedsTwoSecondsOfFreshCenteredSticksOnBothSides) {
-    SendUnlock();
-    motors.Written(1s);
-    using Span = MotorLock::OwnSticks::Span;
-    EXPECT_FALSE(Permitted(kNow, {.session = 7, .centered = std::nullopt}));
-    EXPECT_FALSE(Permitted(kNow, {.session = 7, .centered = Span{100us, kNow - 600ms}}));
-    EXPECT_FALSE(Permitted(kNow, {.session = 7, .centered = Span{kNow - 100ms, kNow}}));
-    rover.board.echo_centered_since = kNow - 1900ms;
-    EXPECT_FALSE(Permitted(kNow, own));
-    rover.board.echo_centered_since = kNow - 2000ms;
-    EXPECT_TRUE(Permitted(kNow, own));
+TEST_F(MotorLockTest, OnlyAReportFromAfterTheRequestConfirmsIt) {
+    Report(true, 1s);
+    motors.Request(false, 1, 1s);
+    EXPECT_FALSE(motors.Update(rover, 1s));
+    EXPECT_EQ(motors.pending(), MotorRequest::kUnlock);  // Not even sent yet.
+    motors.TakeRequest(1s);
+    EXPECT_FALSE(motors.Update(rover, 1s));
+    EXPECT_EQ(motors.pending(), MotorRequest::kUnlock);
+    Report(false, 1100ms);
+    EXPECT_FALSE(motors.Update(rover, 1100ms));
+    EXPECT_EQ(motors.pending(), MotorRequest::kUnlock);
+    Report(true, 1200ms);
+    EXPECT_FALSE(motors.Update(rover, 1200ms));
+    EXPECT_EQ(motors.pending(), MotorRequest::kNone);
 }
 
-TEST_F(EchoProofTest, EndsWhenEchoesStopAndDoesNotComeBack) {
-    SendUnlock();
-    motors.Written(1s);
-    ASSERT_TRUE(Permitted(kNow, own));
-    const Time later = kNow + 5s;
-    rover.board.heartbeat = later;
-    EXPECT_FALSE(Permitted(later, own));
-    rover.board.stick_echo->at = later;
-    EXPECT_FALSE(Permitted(later, own));
-}
-
-TEST_F(EchoProofTest, EndsWithThePilotSessionAStopOrALockReport) {
-    const auto prove = [&] {
-        motors = {};
-        rover = Connected(kNow);
-        rover.board.stick_echo = StickReport{.at = kNow};
-        rover.board.echo_centered_since = 100us;
-        SendUnlock();
-        motors.Written(1s);
-        return Permitted(kNow, own);
+TEST_F(MotorLockTest, ExplainsWhyTheRoverDidNotUnlock) {
+    const auto fail = [&](Time at) {
+        const auto failure = motors.Update(rover, at);
+        EXPECT_FALSE(motors.Update(rover, at));
+        return failure ? failure->reason : "";
     };
-    ASSERT_TRUE(prove());
-    EXPECT_FALSE(Permitted(kNow, {.session = 8, .centered = own.centered}));
-    ASSERT_TRUE(prove());
-    ++rover.stop_events;
-    EXPECT_FALSE(Permitted(kNow, own));
-    ASSERT_TRUE(prove());
-    rover.board.locked = {true, kNow};
-    EXPECT_FALSE(Permitted(kNow, own));
-}
-
-TEST(MotorLockTest, ALockReplacesAnUnlockAndEachRequestIsSentOnce) {
-    const RoverState rover = Connected(1s);
-    MotorLock motors;
-    motors.Update(rover, 1s, {});
-    motors.Request(false, 1s);
-    EXPECT_FALSE(motors.View(rover, 1s).can_unlock);
-    EXPECT_TRUE(motors.View(rover, 1s).can_lock);
-    motors.Request(true, 1s);
-    EXPECT_EQ(motors.TakeRequest(rover, 1s, {}), true);
-    EXPECT_EQ(motors.TakeRequest(rover, 1s, {}), std::nullopt);
-    EXPECT_FALSE(motors.View(rover, 1s).can_lock);
-    EXPECT_FALSE(motors.View(rover, 1s).can_unlock);
-}
-
-TEST(MotorLockTest, AnUnansweredRequestEndsWithoutConfirmingAnything) {
-    RoverState rover = Connected(1s);
-    MotorLock motors;
-    motors.Update(rover, 1s, {});
-    motors.Request(false, 1s);
-    EXPECT_EQ(motors.TakeRequest(rover, 1s, {}), false);
-    rover.board.heartbeat = 5s;
-    motors.Update(rover, 5s, {});
-    const MotorView view = motors.View(rover, 5s);
-    EXPECT_FALSE(view.pending);
-    EXPECT_EQ(view.locked, std::nullopt);
-    EXPECT_EQ(view.label, "Unlock unconfirmed");
-    EXPECT_EQ(view.note, "Unlock · no confirming motor report.");
-    EXPECT_EQ(motors.TakeRequest(rover, 5s, {}), std::nullopt);
-}
-
-TEST(MotorLockTest, ARequestThatWasNeverSentExpires) {
-    RoverState rover = Connected(1s);
-    MotorLock motors;
-    motors.Update(rover, 1s, {});
-    motors.Request(true, 1s);
-    rover.board.heartbeat = 5s;
-    EXPECT_EQ(motors.TakeRequest(rover, 5s, {}), std::nullopt);
-    EXPECT_EQ(motors.View(rover, 5s).note, "Lock · request expired before sending.");
-}
-
-TEST(MotorLockTest, AnUnlockReportCountsOnlyWhileNothingNewerContradictsIt) {
-    RoverState rover = Connected(10s);
-    rover.board.locked = {false, 5s};
-    MotorLock motors;
-    const auto permitted = [&] {
-        motors.Update(rover, 10s, {});
-        return motors.View(rover, 10s).motion_permitted;
+    rover.board.refusal = {"NOT INTO WATER", 500ms};
+    const auto ask = [&](Time at) {
+        Report(false, at);
+        motors.Request(false, rover.generation, at);
+        motors.TakeRequest(at);
+        EXPECT_FALSE(motors.Update(rover, at));  // An old refusal means nothing.
     };
-    EXPECT_TRUE(permitted());
-    EXPECT_EQ(motors.View(rover, 10s).note, "Reported by the rover 5 s ago.");
-
-    rover.board.motor_stop = 6s;
-    EXPECT_FALSE(permitted());
-    rover.board.motor_stop = 4s;
-    EXPECT_TRUE(permitted());
-
-    rover.board.rejection = {"NOT ACTIVATED", 6s};
-    EXPECT_FALSE(permitted());
-    rover.board.rejection.reset();
-
-    rover.board.in_water = {false, 6s};
-    EXPECT_FALSE(permitted());
-    EXPECT_EQ(motors.View(rover, 10s).label, "Dry reported");
-    rover.board.in_water = {true, 6s};
-    EXPECT_TRUE(permitted());
-
-    // Nothing counts once the rover is quiet.
-    rover.board.heartbeat = -5s;
-    EXPECT_FALSE(permitted());
-    EXPECT_EQ(motors.View(rover, 10s).label, "Waiting for rover");
+    ask(1s);
+    rover.board.refusal = {"NOT INTO WATER", 1100ms};
+    EXPECT_EQ(fail(1100ms), "The rover says that it is not in the water. Put it under water, then start again.");
+    ask(2s);
+    rover.board.refusal = {"NOT ACTIVATED", 2100ms};
+    EXPECT_EQ(fail(2100ms), "The rover says that it is not activated. Activate it with the maker's app first.");
+    ask(3s);
+    Report(false, 6s);
+    EXPECT_EQ(fail(6s), "The rover did not unlock its motors, and did not say why. Start again.");
+    ask(7s);
+    ++rover.generation;
+    EXPECT_EQ(fail(7s), "The connection to the rover broke off. Start again when it is back.");
 }
 
-TEST(MotorLockTest, ExplainsWhyAnUnlockWasRefusedOrInterrupted) {
-    RoverState rover = Connected(1s);
-    MotorLock motors;
-    const auto unlock = [&](Time at) {
-        rover.board.heartbeat = at;
-        motors.Update(rover, at, {});
-        motors.Request(false, at);
-        EXPECT_EQ(motors.TakeRequest(rover, at, {}), false);
+TEST_F(MotorLockTest, ALockFollowsAnUnlockWithoutAnAnswer) {
+    const auto ask = [&](Time at) {
+        Report(false, at);
+        motors.Request(false, rover.generation, at);
+        motors.TakeRequest(at);
     };
-    unlock(1s);
-    rover.board.rejection = {"NOT ACTIVATED", 2s};
-    motors.Update(rover, 2s, {});
-    EXPECT_EQ(motors.View(rover, 2s).label, "Unlock rejected");
-    EXPECT_EQ(motors.View(rover, 2s).waiting_hint, "Rover activation is required.");
+    ask(1s);
+    Report(false, 4s);
+    ASSERT_FALSE(motors.Update(rover, 4s)->locked);
+    EXPECT_EQ(motors.pending(), MotorRequest::kLock);
+    EXPECT_EQ(motors.TakeRequest(4s), true);
+    Report(false, 4100ms);
+    EXPECT_FALSE(motors.Update(rover, 4100ms));
+    EXPECT_EQ(motors.pending(), MotorRequest::kNone);
 
-    unlock(3s);
-    ++rover.stop_events;
-    motors.Update(rover, 4s, {});
-    EXPECT_EQ(motors.View(rover, 4s).label, "Unlock interrupted");
+    ask(5s);
+    ++rover.generation;
+    EXPECT_TRUE(motors.Update(rover, 5s));
+    EXPECT_EQ(motors.TakeRequest(5s), true) << "the unlock may still arrive";
+
+    // A rover that has said no does not start its motors later.
+    ask(6s);
+    rover.board.refusal = {"NOT INTO WATER", 6100ms};
+    EXPECT_TRUE(motors.Update(rover, 6100ms));
+    EXPECT_EQ(motors.pending(), MotorRequest::kNone);
+    // Nor does one that has never heard of it.
+    motors.Request(false, rover.generation, 7s);
+    ++rover.generation;
+    EXPECT_TRUE(motors.Update(rover, 7s));
+    EXPECT_EQ(motors.pending(), MotorRequest::kNone);
+}
+
+TEST_F(MotorLockTest, KnowsWhetherTheMotorsMayBeOn) {
+    const auto look = [&](Time now) {
+        motors.Update(rover, now);
+        return motors.may_be_on();
+    };
+    EXPECT_FALSE(look(0s));
+    Report(true, 1s);  // The handset.
+    EXPECT_TRUE(look(1s));
+    Report(false, 2s);
+    EXPECT_FALSE(look(2s));
+
+    motors.Request(false, 1, 3s);
+    EXPECT_FALSE(look(3s)) << "it was not sent yet";
+    motors.TakeRequest(3s);
+    EXPECT_TRUE(look(3s));
+    Report(false, 3100ms);
+    EXPECT_TRUE(look(3100ms)) << "the rover may not have read the unlock yet";
+    EXPECT_TRUE(look(7s)) << "it is silent, and only the old report is left";
+    rover.board = {};
+    EXPECT_TRUE(look(8s));
+    Report(false, 9s);
+    EXPECT_FALSE(look(9s));
+}
+
+TEST_F(MotorLockTest, ALockWaitsThroughAShortInterruption) {
+    Report(true, 1s);
+    motors.Request(true, 1, 1s);
+    ++rover.generation;
+    rover.connected = false;
+    EXPECT_FALSE(motors.Update(rover, 3s));
+    EXPECT_EQ(motors.TakeRequest(3s), true);
+    const auto failure = motors.Update(rover, 6s);
+    ASSERT_TRUE(failure);
+    EXPECT_TRUE(failure->locked);
+    EXPECT_EQ(failure->reason, "The rover did not confirm that its motors are locked. Keep clear of the propellers.");
+
+    motors.Request(true, 1, 7s);
+    EXPECT_EQ(motors.Update(rover, 10s)->reason,
+              "The lock could not be sent. The motors may still be on: keep clear of the propellers.");
+}
+
+TEST_F(MotorLockTest, SendsOnlyALockAgainOverANewConnection) {
+    Report(true, 1s);
+    motors.Request(true, 1, 1s);
+    motors.TakeRequest(1s);
+    motors.Reconnected(3500ms);
+    EXPECT_EQ(motors.TakeRequest(3500ms), true);
+    EXPECT_FALSE(motors.Update(rover, 6s));  // The rover has three seconds again.
+    EXPECT_EQ(motors.pending(), MotorRequest::kLock);
+
+    motors.Request(false, 1, 7s);
+    motors.TakeRequest(7s);
+    motors.Reconnected(8s);
+    EXPECT_EQ(motors.TakeRequest(8s), std::nullopt);
 }
 
 }  // namespace

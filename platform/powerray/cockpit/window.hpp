@@ -15,7 +15,7 @@ class Window {
 public:
     struct Input {
         bool focused = true;           // the keyboard belongs to this window
-        bool close_requested = false;  // the operator wants to leave
+        bool close_requested = false;  // the operator has just asked to close it
     };
 
     virtual ~Window() = default;

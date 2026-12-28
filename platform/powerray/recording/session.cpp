@@ -39,6 +39,8 @@ std::string Trimmed(std::string_view text) {
                                            : std::string(text.substr(first, text.find_last_not_of(kSpace) - first + 1));
 }
 
+std::string Times(std::uint64_t count) { return count == 1 ? "once" : std::format("{} times", count); }
+
 /// What a training pipeline may rely on.
 json Collection(const DiveNotes& notes, const std::string& id) {
     const std::string group = Trimmed(notes.group);
@@ -54,7 +56,11 @@ json Collection(const DiveNotes& notes, const std::string& id) {
         {"axes", {"forward", "turn_right", "up"}},
         {"wire_fields", {"z", "y", "x"}},
         {"scale", 1000},
-        {"action_semantics", "successful laptop socket writes; delivery, velocity and pose unverified"},
+        {"action_semantics", "successful laptop socket writes; delivery, speed and position unverified"},
+        {"speed_gear",
+         "candidate-windows.jsonl has the gear that the rover reported. The same action moves it at another speed in "
+         "each gear."},
+        {"depth", "depth_m of LOCAL_POSITION_NED in telemetry-samples.jsonl"},
         {"command_source",
          "see stick_written.command_source in control-events.jsonl: pilot, neutral or the name of the policy"},
         {"markers", "collection_mark in control-events.jsonl, operator bookmarks only"},
@@ -191,6 +197,9 @@ void Session::AddTelemetry(Time at, std::uint64_t connection, std::span<const st
         if (sample.fresh_imu_us) {
             coverage_.AddImu(at, connection, *sample.fresh_imu_us);
         }
+        if (sample.speed_gear) {
+            coverage_.AddSpeedGear(*sample.speed_gear);
+        }
     }
     SaveProgress(at);
 }
@@ -268,10 +277,8 @@ RecorderState::Saved Session::Finish(Time end) {
             AddError(error.what());
         }
     }
-    const bool complete = video_bytes_ > 0 && ImuMessages() > 0 && errors_.empty() && interruptions_.empty() &&
-                          reconnects_ == 0 && disconnects_ == 0 && events_dropped_ == 0;
-    const std::string status = complete ? "complete" : "partial";
-    manifest_["status"] = status;
+    std::vector<std::string> problems = Problems();
+    manifest_["status"] = problems.empty() ? "complete" : "partial";
     manifest_["end_host_us"] = end.count();
     manifest_["collection"].update(coverage_.Summary());
     manifest_["video_bytes"] = video_bytes_;
@@ -283,18 +290,29 @@ RecorderState::Saved Session::Finish(Time end) {
     manifest_["control_events_dropped"] = events_dropped_;
     manifest_["errors"] = errors_;
     SaveManifest();
+    return {.directory = folder_,
+            .duration = end - start_,
+            .coverage = coverage_.View(end),
+            .problems = std::move(problems)};
+}
 
-    const CoverageView coverage = coverage_.View(end);
-    std::string detail = std::format("{} · {} candidates · {} active · {} marks", status, coverage.windows,
-                                     coverage.active_windows, coverage.marks);
-    for (const std::string& error : errors_) {
-        detail += " · " + error;
+std::vector<std::string> Session::Problems() const {
+    std::vector<std::string> problems = errors_;
+    if (video_bytes_ == 0) {
+        problems.emplace_back("There is no video");
+    } else if (!interruptions_.empty()) {
+        problems.push_back(std::format("The video stopped {}", Times(interruptions_.size())));
     }
-    if (!interruptions_.empty()) {
-        detail += std::format(" · {} camera interruption(s)", interruptions_.size());
+    if (ImuMessages() == 0) {
+        problems.emplace_back("There is no motion data");
     }
-    return {
-        .directory = folder_, .detail = std::move(detail), .needs_review = !complete || coverage.active_windows == 0};
+    if (const std::uint64_t lost = reconnects_ + disconnects_; lost > 0) {
+        problems.push_back(std::format("The connection to the rover broke {}", Times(lost)));
+    }
+    if (events_dropped_ > 0) {
+        problems.push_back(std::format("{} log entries were lost", events_dropped_));
+    }
+    return problems;
 }
 
 std::uint64_t Session::ImuMessages() const {

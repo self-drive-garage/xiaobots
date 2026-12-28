@@ -118,6 +118,7 @@ cc_test(
         "//platform/powerray/messages:control",
         "//platform/powerray/messages:events",
         "//platform/powerray/messages:little_endian",
+        "//platform/powerray/rover:board_messages",
         "//platform/powerray/rover:mavlink",
         "//platform/powerray/rover:telemetry_decoder",
         "//platform/powerray/rover:testing_frames",

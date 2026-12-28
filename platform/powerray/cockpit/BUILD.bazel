@@ -5,27 +5,42 @@ load("@rules_cc//cc:cc_test.bzl", "cc_test")
 # The operator's window.
 package(default_visibility = ["//visibility:private"])
 
-FONTS = [
-    "Hack-Regular",
-    "Ubuntu-Light",
-]
+FONTS = {
+    "Hack-Regular": "@powerray_fonts//:fonts/Hack-Regular.ttf",
+    "Roboto-Medium": "@roboto_medium//file",
+}
 
 [
     copy_file(
         name = font,
-        src = "@powerray_fonts//:fonts/%s.ttf" % font,
+        src = file,
         out = "fonts/%s.ttf" % font,
         allow_symlink = True,
     )
-    for font in FONTS
+    for font, file in FONTS.items()
 ]
+
+cc_library(
+    name = "level",
+    hdrs = ["level.hpp"],
+)
+
+cc_library(
+    name = "palette",
+    hdrs = ["palette.hpp"],
+    deps = [
+        ":level",
+        "@imgui",
+    ],
+)
 
 cc_library(
     name = "ui",
     srcs = ["ui.cpp"],
     hdrs = ["ui.hpp"],
-    data = FONTS,
+    data = FONTS.keys(),
     deps = [
+        ":palette",
         "//robotics/system:data_file",
         "@imgui",
     ],
@@ -66,9 +81,30 @@ cc_library(
     name = "words",
     srcs = ["words.cpp"],
     hdrs = ["words.hpp"],
+    deps = ["//platform/powerray/messages:rover"],
+)
+
+cc_library(
+    name = "view",
+    hdrs = ["view.hpp"],
     deps = [
+        "//platform/powerray/messages:camera",
         "//platform/powerray/messages:control",
+        "//platform/powerray/messages:lichtblick",
+        "//platform/powerray/messages:recording",
         "//platform/powerray/messages:rover",
+        "//robotics/runtime:ports",
+    ],
+)
+
+cc_library(
+    name = "assessment",
+    srcs = ["assessment.cpp"],
+    hdrs = ["assessment.hpp"],
+    deps = [
+        ":level",
+        ":view",
+        ":words",
     ],
 )
 
@@ -76,27 +112,31 @@ cc_library(
     name = "cockpit",
     srcs = [
         "background_job.hpp",
-        "camera_view.cpp",
-        "camera_view.hpp",
-        "checks.cpp",
-        "checks.hpp",
         "cockpit.cpp",
-        "motor_panel.cpp",
-        "motor_panel.hpp",
-        "pilot_panel.cpp",
-        "pilot_panel.hpp",
-        "recording_panel.cpp",
-        "recording_panel.hpp",
-        "telemetry_panel.cpp",
-        "telemetry_panel.hpp",
-        "toolbar.cpp",
-        "toolbar.hpp",
-        "view.hpp",
+        "controls.cpp",
+        "controls.hpp",
+        "details.cpp",
+        "details.hpp",
+        "dialogs.cpp",
+        "dialogs.hpp",
+        "dive_card.cpp",
+        "dive_card.hpp",
+        "instruments.cpp",
+        "instruments.hpp",
+        "marks.cpp",
+        "marks.hpp",
+        "outbox.hpp",
+        "picture.cpp",
+        "picture.hpp",
+        "top_bar.cpp",
+        "top_bar.hpp",
     ],
     hdrs = ["cockpit.hpp"],
     visibility = ["//platform/powerray:__pkg__"],
     deps = [
+        ":assessment",
         ":ui",
+        ":view",
         ":window",
         ":words",
         "//platform/powerray/messages:camera",
@@ -139,6 +179,28 @@ cc_test(
 )
 
 cc_test(
+    name = "palette_test",
+    size = "small",
+    srcs = ["palette_test.cpp"],
+    deps = [
+        ":palette",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "assessment_test",
+    size = "small",
+    srcs = ["assessment_test.cpp"],
+    deps = [
+        ":assessment",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "cockpit_test",
     size = "small",
     srcs = ["cockpit_test.cpp"],
@@ -152,6 +214,7 @@ cc_test(
         "//platform/powerray/messages:lichtblick",
         "//platform/powerray/messages:recording",
         "//platform/powerray/messages:rover",
+        "//platform/powerray/rover:mavlink",
         "//platform/powerray/rover:testing_link",
         "//robotics/runtime:clock",
         "//robotics/runtime:component",

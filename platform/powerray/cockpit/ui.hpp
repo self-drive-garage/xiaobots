@@ -1,127 +1,152 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "imgui/imgui.h"
+#include "platform/powerray/cockpit/palette.hpp"
 
-// The look of the cockpit: its colors, its fonts, and the few widgets that it is made of.
-// They are drawn with Dear ImGui, which builds the whole window anew for every frame.
+// The few pieces that the window is made of. They are drawn with Dear ImGui, which builds the
+// whole window anew for every frame.
 
 namespace xiaobots::powerray::ui {
 
-constexpr ImVec4 Rgb(int red, int green, int blue) {
-    return {static_cast<float>(red) / 255.0F, static_cast<float>(green) / 255.0F, static_cast<float>(blue) / 255.0F,
-            1.0F};
-}
+struct Extras;
+struct Shown;
+using Transcript = std::vector<Shown>;
 
-inline constexpr ImVec4 kBase = Rgb(17, 23, 29);
-inline constexpr ImVec4 kPanel = Rgb(27, 35, 43);
-inline constexpr ImVec4 kEdge = Rgb(53, 65, 75);
-inline constexpr ImVec4 kText = Rgb(227, 235, 239);
-inline constexpr ImVec4 kMuted = Rgb(156, 175, 185);
-inline constexpr ImVec4 kSea = Rgb(110, 223, 201);    // all is well
-inline constexpr ImVec4 kAmber = Rgb(243, 191, 106);  // needs attention
-inline constexpr ImVec4 kRed = Rgb(243, 138, 130);    // recording, or running out of space
-
-/// Owns Dear ImGui's state, with our fonts and colors. Every kind of window needs one.
+/// Owns Dear ImGui's state, with our font. Every kind of window needs one.
 class Style {
 public:
     Style();
+    ~Style();
+    Style(const Style&) = delete;
+    Style& operator=(const Style&) = delete;
 
 private:
     struct Destroy {
         void operator()(ImGuiContext* context) const { ImGui::DestroyContext(context); }
     };
+    std::unique_ptr<Extras> extras_;
     std::unique_ptr<ImGuiContext, Destroy> context_;
 };
+
+/// The colors of everything that is drawn from now on.
+void Use(const Palette& palette);
+const Palette& Colors();
+
+// ---- Symbols ----------------------------------------------------------------------------
+
+enum class Symbol : std::uint8_t {
+    kNone,
+    kCheck,
+    kCross,
+    kWarning,
+    kDots,
+    kRing,
+    kPlay,
+    kPause,
+    kRecord,
+    kStop,
+    kSun,
+    kMoon,
+};
+Symbol SymbolOf(Level level);
+/// Draws it at a fixed place, `size` high and wide.
+void Draw(Symbol symbol, ImVec2 middle, float size, const ImVec4& color);
 
 // ---- Texts ------------------------------------------------------------------------------
 
 struct Look {
-    ImVec4 color = kText;
-    float size = 14.0F;
-    bool mono = false;  // digits of equal width, so that changing numbers do not jump
+    float size = 15.0F;
+    std::optional<ImVec4> color = {};  // or the usual one
 };
-inline constexpr Look kBody;
-inline constexpr Look kCaption{.color = kMuted, .size = 13.0F};
-inline constexpr Look kHeading{.size = 20.0F};
+/// For what is less important.
+Look Quiet(float size = 13.0F);
+inline constexpr float kTitleSize = 18.0F;
 
-void Text(std::string_view text, const Look& look = kBody);
+void Text(std::string_view text, const Look& look = {});
 /// The same, but a text that is too long continues on the next line.
-void Paragraph(std::string_view text, const Look& look = kBody);
-/// The same, in the middle of an area on the screen. It does not move the place where the next
-/// widget goes.
-void TextInMiddle(std::string_view text, ImVec2 corner, ImVec2 size, const Look& look = kBody);
-/// A colored dot and a short text, at the right end of a line with a heading.
-void StatusOnRight(std::string_view text, const ImVec4& color);
-
-float Width(std::string_view text, const Look& look = kBody);
+void Paragraph(std::string_view text, const Look& look = {});
+/// The same at a fixed place, which does not move the place where the next widget goes.
+/// `anchor` says which part of the text comes there: {0, 0} is its corner at the top left,
+/// {0.5, 0.5} its middle. It is broken into lines of `width`, unless that is 0.
+void TextAt(ImVec2 place, ImVec2 anchor, std::string_view text, const Look& look = {}, float width = 0.0F);
+ImVec2 SizeOf(std::string_view text, const Look& look = {}, float width = 0.0F);
 /// Cuts `text` so that it is not wider than `width`.
-std::string Shortened(std::string text, float width, const Look& look = kBody);
+std::string Shortened(std::string text, float width, const Look& look = {});
 
 // ---- Widgets ----------------------------------------------------------------------------
+//
+// A label's part after "##" is not shown.
 
 struct ButtonLook {
-    ImVec2 size;                 // 0 fits the label
-    std::optional<ImVec4> fill;  // a bright button with a dark label
+    ImVec2 size = {};               // 0 fits the label
+    std::optional<Tone> tone = {};  // a button that stands out
+    Symbol symbol = Symbol::kNone;
+    std::optional<ImVec4> symbol_color = {};
+    float text = 15.0F;
+    bool chosen = false;  // it is lit, also while it cannot be used
 };
-/// Returns true when it was clicked. The label's part after "##" is not shown.
+/// Returns true when it was clicked. A double click is one click here, because the first half may
+/// have changed what the button does.
 bool Button(const char* label, bool enabled = true, const ButtonLook& look = {});
-float ButtonWidth(const char* label);
-/// A small button for one of several choices. The current one stands out.
-bool Choice(const char* label, bool current, bool enabled = true);
-bool Checkbox(const char* label, bool& on, bool enabled = true);
+ImVec2 ButtonSize(std::string_view label, const ButtonLook& look = {});
+/// Several buttons side by side, one of which is chosen. Returns the one that was clicked.
+std::optional<std::size_t> Choices(const char* id, std::span<const std::string> labels,
+                                   std::optional<std::size_t> chosen, ImVec2 each, bool enabled = true);
+/// Something that is on or off, and the key that switches it. Returns true when it was clicked.
+bool Switch(const char* label, const char* key, bool on, ImVec2 size, bool enabled = true);
+/// A key of the keyboard, and what it does. It is lit while it is pressed. ImGui::IsItemActive()
+/// tells whether the mouse holds it.
+void KeyCap(const char* key, const char* meaning, bool lit, ImVec2 size, bool enabled);
 /// A field for one line of at most `limit` characters, as wide as the dialog.
 void TextField(const char* label, const char* hint, std::string& text, int limit);
-/// A line that opens and closes a part of the panel. Returns true while it is open. `id` stays
-/// the same when the title changes.
-bool Section(const std::string& title, const std::string& id);
+/// A line that opens and closes a part of a panel. Returns true while it is open.
+bool Section(const char* title, bool open_at_first);
 /// Explains the last widget when the mouse rests on it, also while it is disabled.
 void Hint(std::string_view text);
 
 // ---- Placing them -----------------------------------------------------------------------
 
-/// Continues on the same line. If something in it is higher than a button, `line` is that
-/// height, and the next text or button is centered in it.
-void Beside(float line = 0.0F);
-/// Continues at the right end of the same line, with something `width` wide.
-void BesideRight(float width, float line = 0.0F);
+/// The next widget goes to a fixed place of the window.
+inline void PlaceAt(ImVec2 corner) { ImGui::SetCursorScreenPos(corner); }
 
-/// A fixed part of the window, from here to the end of the scope.
+/// A fixed part of the window, from here to the end of the scope. One that is drawn first
+/// lies in front of those that follow.
 class Panel {
 public:
     struct Place {
-        ImVec2 corner;  // top left, or bottom left if `from_bottom`
-        ImVec2 size;    // a height of 0 fits the content
-        bool from_bottom = false;
-        ImVec2 padding = {16.0F, 14.0F};
-        ImVec4 fill = kPanel;
+        ImVec2 position = {};
+        ImVec2 anchor = {};  // which part of the panel comes there, as for TextAt
+        ImVec2 size = {};    // a height of 0 fits the content
+        ImVec2 padding = {};
+        float rounding = 0.0F;
+        std::optional<ImVec4> fill = {};  // or the usual one
+        bool scrolls = false;
     };
     Panel(const char* name, const Place& place);
-    ~Panel() { ImGui::End(); }
+    ~Panel();
     Panel(const Panel&) = delete;
     Panel& operator=(const Panel&) = delete;
-
-    float height() const { return ImGui::GetWindowHeight(); }
 };
 
-struct DialogOptions {
-    float width = 400.0F;  // of what is in it
-    bool* open = nullptr;  // adds a button that sets this to false
-    bool movable = false;
-};
-/// A small window in front of everything else, until the end of the scope. It appears in the
-/// middle, and is as high as what is in it.
+/// A small window in the middle and in front of everything, until the end of the scope.
 class Dialog {
 public:
-    explicit Dialog(const char* title, const DialogOptions& options = {});
-    ~Dialog() { ImGui::End(); }
+    explicit Dialog(const char* title, float width = 420.0F);
+    ~Dialog();
     Dialog(const Dialog&) = delete;
     Dialog& operator=(const Dialog&) = delete;
+
+    /// Moves to the place for the dialog's buttons, at the end on the right.
+    static void AlignButtons(std::span<const std::string_view> labels);
 };
 
 // ---- For tests --------------------------------------------------------------------------
@@ -134,11 +159,12 @@ struct Shown {
     ImVec2 visible_min;  // the part of the panel that can be seen
     ImVec2 visible_max;
     const void* panel = nullptr;  // the same for everything in one panel
+    bool fits = true;             // the text is not wider than its button
+    bool lit = false;             // chosen, pressed or switched on
 
     bool whole_line() const { return min.x >= visible_min.x && max.x <= visible_max.x; }
     bool whole() const { return whole_line() && min.y >= visible_min.y && max.y <= visible_max.y; }
 };
-using Transcript = std::vector<Shown>;
 
 /// From now on, every widget adds its text to `transcript`.
 void WriteTo(Transcript& transcript);

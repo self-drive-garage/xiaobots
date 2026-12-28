@@ -57,7 +57,7 @@ TEST(EventsTest, EveryRowCanBeReadBack) {
                                             .wire_axes = {.x = 1, .y = -2, .z = 3},
                                             .frame = {254, 11}}});
     events.push_back({Time(2), RecordingStopped{.reason = "write_error", .requested_host_us = 4, .error = "full"}});
-    events.push_back({Time(3), BoardStatus{.connection = 1, .generation = 2, .text = "ARM BOOT", .severity = 6}});
+    events.push_back({Time(3), BoardStatus{.connection = 1, .generation = 2, .text = "OUT OF WATER", .severity = 2}});
     for (const Event& event : events) {
         const nlohmann::json row = ToJson(event);
         const std::optional<Event> read = EventFromJson(row);

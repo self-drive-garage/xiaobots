@@ -26,6 +26,8 @@ public:
     void AddVideo(Time at, std::optional<std::uint64_t> presentation_time, bool new_file);
     /// A measurement of the rover's board with six fresh axes, at the board's own time.
     void AddImu(Time at, std::uint64_t connection, std::uint64_t source_us);
+    /// The same command moves the rover at another speed in each gear, so a window has only one.
+    void AddSpeedGear(SpeedGear gear);
     void AddEvent(const Event& event);
 
     /// The next complete window as a row for the recording, at most one per second.
@@ -89,6 +91,7 @@ private:
 
     std::optional<std::uint64_t> last_picture_;
     std::optional<BoardTime> last_board_time_;
+    std::optional<SpeedGear> speed_gear_;
     std::optional<PilotSession> pilot_;
     std::deque<Write> writes_;
     std::optional<Time> last_window_end_;

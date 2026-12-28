@@ -83,8 +83,11 @@ public:
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
+        // The window stays open until this object goes away.
+        const bool close_requested = glfwWindowShouldClose(window_.get()) == GLFW_TRUE;
+        glfwSetWindowShouldClose(window_.get(), GLFW_FALSE);
         return {.focused = glfwGetWindowAttrib(window_.get(), GLFW_FOCUSED) == GLFW_TRUE,
-                .close_requested = glfwWindowShouldClose(window_.get()) == GLFW_TRUE};
+                .close_requested = close_requested};
     }
 
     void EndFrame() override {
@@ -93,7 +96,7 @@ public:
         int height = 0;
         glfwGetFramebufferSize(window_.get(), &width, &height);
         glViewport(0, 0, width, height);
-        glClearColor(ui::kBase.x, ui::kBase.y, ui::kBase.z, 1.0F);
+        glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         glfwSwapBuffers(window_.get());

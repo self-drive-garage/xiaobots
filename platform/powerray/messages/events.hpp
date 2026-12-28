@@ -68,10 +68,17 @@ struct BoardStatus {
     int severity = 0;
     XIAOBOTS_EVENT(BoardStatus, "board_status", connection, generation, text, severity)
 };
+/// The rover locked or unlocked its motors, whoever asked for it.
 struct BoardMotorStatus {
     std::uint64_t generation = 0;
     bool locked = false;
     XIAOBOTS_EVENT(BoardMotorStatus, "board_motor_status", generation, locked)
+};
+/// The rover drives in another speed gear now, whoever asked for it.
+struct BoardSpeedGear {
+    std::uint64_t generation = 0;
+    std::string gear;
+    XIAOBOTS_EVENT(BoardSpeedGear, "board_speed_gear", generation, gear)
 };
 
 // Locking and unlocking the motors.
@@ -88,21 +95,20 @@ struct MotorRequestRejected {
     bool locked = false;
     std::uint64_t expected_generation = 0;
     std::uint64_t generation = 0;
-    std::string state;
     std::string reason;
-    XIAOBOTS_EVENT(MotorRequestRejected, "motor_request_rejected", locked, expected_generation, generation, state,
-                   reason)
+    XIAOBOTS_EVENT(MotorRequestRejected, "motor_request_rejected", locked, expected_generation, generation, reason)
 };
 struct MotorWritten {
     std::uint64_t generation = 0;
     bool locked = false;
     XIAOBOTS_EVENT(MotorWritten, "motor_written", generation, locked)
 };
-struct MotorStateChanged {
+/// The rover did not do what it was asked for.
+struct MotorRequestFailed {
     std::uint64_t generation = 0;
-    std::string state;
-    std::string detail;
-    XIAOBOTS_EVENT(MotorStateChanged, "motor_state", generation, state, detail)
+    bool locked = false;
+    std::string reason;
+    XIAOBOTS_EVENT(MotorRequestFailed, "motor_request_failed", generation, locked, reason)
 };
 
 // Piloting.
@@ -113,7 +119,18 @@ struct PilotEnabled {
 };
 struct PilotReleased {
     std::uint64_t generation = 0;
-    XIAOBOTS_EVENT(PilotReleased, "pilot_released", generation)
+    std::string reason;
+    XIAOBOTS_EVENT(PilotReleased, "pilot_released", generation, reason)
+};
+/// The keys do not count for a while. The laptop keeps the sticks, and centers them.
+struct PilotPaused {
+    std::uint64_t generation = 0;
+    std::string reason;
+    XIAOBOTS_EVENT(PilotPaused, "pilot_paused", generation, reason)
+};
+struct PilotResumed {
+    std::uint64_t generation = 0;
+    XIAOBOTS_EVENT(PilotResumed, "pilot_resumed", generation)
 };
 struct PilotInputChanged {
     std::uint64_t generation = 0;
@@ -125,6 +142,18 @@ struct PilotInputChanged {
 struct StickStrengthSet {
     int percent = 0;
     XIAOBOTS_EVENT(StickStrengthSet, "stick_strength", percent)
+};
+/// The gear that the operator wants from now on.
+struct SpeedGearSet {
+    std::string gear;
+    XIAOBOTS_EVENT(SpeedGearSet, "speed_gear", gear)
+};
+struct SpeedGearWritten {
+    std::uint64_t generation = 0;
+    std::string gear;
+    int sequence = 0;
+    Bytes frame;
+    XIAOBOTS_EVENT(SpeedGearWritten, "speed_gear_written", generation, gear, sequence, frame)
 };
 struct AssistSet {
     std::uint64_t generation = 0;
@@ -218,10 +247,11 @@ struct ControlLogOverflow {
 struct Event {
     Time at{};
     std::variant<TelemetryConnected, TelemetryStale, TelemetryConnectionError, ControlTransportError, BoardStatus,
-                 BoardMotorStatus, UnlockIntent, MotorRequested, MotorRequestRejected, MotorWritten, MotorStateChanged,
-                 PilotEnabled, PilotReleased, PilotInputChanged, StickStrengthSet, AssistSet, AssistLimitSet,
-                 EngagementChanged, StickWritten, LightRequested, LightWritten, RecordingPath, RecordingStarted,
-                 RecordingStopped, CollectionMark, VideoWarning, ControlLogOverflow>
+                 BoardMotorStatus, BoardSpeedGear, UnlockIntent, MotorRequested, MotorRequestRejected, MotorWritten,
+                 MotorRequestFailed, PilotEnabled, PilotReleased, PilotPaused, PilotResumed, PilotInputChanged,
+                 StickStrengthSet, SpeedGearSet, SpeedGearWritten, AssistSet, AssistLimitSet, EngagementChanged,
+                 StickWritten, LightRequested, LightWritten, RecordingPath, RecordingStarted, RecordingStopped,
+                 CollectionMark, VideoWarning, ControlLogOverflow>
         what;
 };
 
