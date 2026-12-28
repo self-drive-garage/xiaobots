@@ -1,0 +1,89 @@
+// Data collection: a person drives, and everything is recorded.
+//
+// The other modes extend this file, so they are the same app with a few nodes exchanged or
+// added. //robotics/runtime/dag.hpp explains the format.
+{
+    "description": "Drive by hand and record video, telemetry and every command.",
+    "arguments": {
+        // The network adapter that leads to the rover. "auto" is the computer's Wi-Fi.
+        "interface": "auto",
+        // How the camera sends its video: "udp", or "tcp" if too many pictures are damaged.
+        "transport": "udp",
+        // Where recordings go.
+        "output": "~/Movies/PowerRay"
+    },
+    "nodes": {
+        // ---- The robot
+        "camera": {
+            "type": "RtspCamera",
+            "lane": "camera",
+            "config": {"interface": "$interface", "transport": "$transport"}
+        },
+        "rover": {
+            "type": "TcpRover",
+            "lane": "rover",
+            "config": {"interface": "$interface"}
+        },
+        "telemetry": {
+            "type": "Telemetry",
+            "lane": "rover",
+            "inputs": {"stream": "rover.stream"}
+        },
+
+        // ---- The operator. A window has to be in the lane "main".
+        "cockpit": {
+            "type": "Cockpit",
+            "lane": "main",
+            "inputs": {
+                "camera_frame": "camera.frame",
+                "camera_status": "camera.status",
+                "camera_info": "camera.info",
+                "rover_info": "rover.info",
+                "rover": "telemetry.state"
+            },
+            "feedback": {
+                "helm": "helm.state",
+                "recorder": "recorder.state",
+                "journal": "journal.state"
+            },
+            "config": {"title": "Collector"}
+        },
+
+        // ---- The only node that sends anything to the robot. It has its own lane, so that
+        // nothing slow can hold up a stop.
+        "helm": {
+            "type": "Helm",
+            "lane": "helm",
+            "inputs": {
+                "commands": "cockpit.commands",
+                "rover": "telemetry.state",
+                "writer": "rover.writer"
+            }
+        },
+
+        // ---- What is kept
+        "recorder": {
+            "type": "Recorder",
+            "lane": "disk",
+            "inputs": {
+                "commands": "cockpit.recording",
+                "events": ["telemetry.events", "camera.events", "cockpit.events", "helm.events"],
+                "records": "telemetry.records",
+                "video": "camera.stream",
+                "camera_info": "camera.info",
+                "rover_info": "rover.info"
+            },
+            "config": {"folder": "$output"}
+        },
+        // Notes every attempt to unlock the motors, even when no dive is being recorded.
+        "journal": {
+            "type": "UnlockJournal",
+            "lane": "journal",
+            "inputs": {
+                "commands": "cockpit.recording",
+                "events": ["telemetry.events", "cockpit.events", "helm.events", "recorder.events"]
+            },
+            "config": {"folder": "$output"}
+        }
+    }
+}

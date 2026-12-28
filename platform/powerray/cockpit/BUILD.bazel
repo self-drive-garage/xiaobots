@@ -1,0 +1,164 @@
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+# The operator's window.
+package(default_visibility = ["//visibility:private"])
+
+FONTS = [
+    "Hack-Regular",
+    "Ubuntu-Light",
+]
+
+[
+    copy_file(
+        name = font,
+        src = "@powerray_fonts//:fonts/%s.ttf" % font,
+        out = "fonts/%s.ttf" % font,
+        allow_symlink = True,
+    )
+    for font in FONTS
+]
+
+cc_library(
+    name = "ui",
+    srcs = ["ui.cpp"],
+    hdrs = ["ui.hpp"],
+    data = FONTS,
+    deps = [
+        "//robotics/system:data_file",
+        "@imgui",
+    ],
+)
+
+cc_library(
+    name = "window",
+    hdrs = ["window.hpp"],
+    visibility = ["//platform/powerray:__pkg__"],
+    deps = [
+        "//platform/powerray/messages:camera",
+        "@imgui",
+    ],
+)
+
+cc_library(
+    name = "desktop_window",
+    srcs = ["desktop_window.cpp"],
+    hdrs = ["desktop_window.hpp"],
+    # GLFW keeps its header in a private target, which this check does not see.
+    features = ["-layering_check"],
+    linkopts = select({
+        "@platforms//os:linux": ["-lGL"],
+        "//conditions:default": [],  # On macOS, GLFW brings OpenGL.
+    }),
+    visibility = ["//platform/powerray:__pkg__"],
+    deps = [
+        ":ui",
+        ":window",
+        "@glfw",
+        "@imgui",
+        "@imgui//backends:platform-glfw",
+        "@imgui//backends:renderer-opengl3",
+    ],
+)
+
+cc_library(
+    name = "words",
+    srcs = ["words.cpp"],
+    hdrs = ["words.hpp"],
+    deps = [
+        "//platform/powerray/messages:control",
+        "//platform/powerray/messages:rover",
+    ],
+)
+
+cc_library(
+    name = "cockpit",
+    srcs = [
+        "background_job.hpp",
+        "camera_view.cpp",
+        "camera_view.hpp",
+        "checks.cpp",
+        "checks.hpp",
+        "cockpit.cpp",
+        "motor_panel.cpp",
+        "motor_panel.hpp",
+        "pilot_panel.cpp",
+        "pilot_panel.hpp",
+        "recording_panel.cpp",
+        "recording_panel.hpp",
+        "telemetry_panel.cpp",
+        "telemetry_panel.hpp",
+        "toolbar.cpp",
+        "toolbar.hpp",
+        "view.hpp",
+    ],
+    hdrs = ["cockpit.hpp"],
+    visibility = ["//platform/powerray:__pkg__"],
+    deps = [
+        ":ui",
+        ":window",
+        ":words",
+        "//platform/powerray/messages:camera",
+        "//platform/powerray/messages:control",
+        "//platform/powerray/messages:events",
+        "//platform/powerray/messages:recording",
+        "//platform/powerray/messages:rover",
+        "//platform/powerray/net:network_check",
+        "//platform/powerray/recording:capture_check",
+        "//robotics/runtime:component",
+        "//robotics/runtime:ports",
+        "//robotics/system:subprocess",
+        "@imgui",
+    ],
+)
+
+cc_library(
+    name = "testing_window",
+    testonly = True,
+    hdrs = ["testing_window.hpp"],
+    visibility = ["//platform/powerray:__pkg__"],
+    deps = [
+        ":ui",
+        ":window",
+        "@imgui",
+        "@imgui//backends:null",
+    ],
+)
+
+cc_test(
+    name = "words_test",
+    size = "small",
+    srcs = ["words_test.cpp"],
+    deps = [
+        ":words",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "cockpit_test",
+    size = "small",
+    srcs = ["cockpit_test.cpp"],
+    deps = [
+        ":cockpit",
+        ":testing_window",
+        "//platform/powerray/control:helm",
+        "//platform/powerray/messages:camera",
+        "//platform/powerray/messages:control",
+        "//platform/powerray/messages:events",
+        "//platform/powerray/messages:recording",
+        "//platform/powerray/messages:rover",
+        "//platform/powerray/rover:testing_link",
+        "//robotics/runtime:clock",
+        "//robotics/runtime:component",
+        "//robotics/runtime:dag",
+        "//robotics/runtime:executor",
+        "//robotics/runtime:graph",
+        "//robotics/runtime/testing:bench",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@nlohmann_json//:json",
+    ],
+)

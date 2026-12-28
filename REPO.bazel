@@ -1,0 +1,9 @@
+# Settings for every package in this repository, but not for the libraries it uses.
+repo(
+    features = [
+        # A target must list every library whose headers it includes.
+        "layering_check",
+        # Every header must compile on its own.
+        "parse_headers",
+    ],
+)

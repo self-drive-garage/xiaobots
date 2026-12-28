@@ -1,0 +1,120 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+# The cameras. FFmpeg does the work on video, as a separate program.
+package(default_visibility = ["//platform/powerray:__subpackages__"])
+
+cc_library(
+    name = "access_units",
+    srcs = ["access_units.cpp"],
+    hdrs = ["access_units.hpp"],
+    deps = ["//platform/powerray/messages:camera"],
+)
+
+cc_library(
+    name = "picture_reader",
+    srcs = ["picture_reader.cpp"],
+    hdrs = ["picture_reader.hpp"],
+    deps = ["//platform/powerray/messages:camera"],
+)
+
+cc_library(
+    name = "ffmpeg",
+    srcs = ["ffmpeg.cpp"],
+    hdrs = ["ffmpeg.hpp"],
+    deps = ["//robotics/system:subprocess"],
+)
+
+cc_library(
+    name = "rtsp_camera",
+    srcs = ["rtsp_camera.cpp"],
+    hdrs = ["rtsp_camera.hpp"],
+    deps = [
+        ":access_units",
+        ":ffmpeg",
+        ":picture_reader",
+        "//platform/powerray/messages:camera",
+        "//platform/powerray/messages:events",
+        "//platform/powerray/messages:rover",
+        "//platform/powerray/net:relay",
+        "//platform/powerray/net:wifi",
+        "//robotics/runtime:component",
+        "//robotics/system:tcp",
+    ],
+)
+
+cc_library(
+    name = "test_pattern_camera",
+    srcs = ["test_pattern_camera.cpp"],
+    hdrs = ["test_pattern_camera.hpp"],
+    deps = [
+        ":access_units",
+        ":ffmpeg",
+        ":picture_reader",
+        "//platform/powerray/messages:camera",
+        "//platform/powerray/messages:events",
+        "//platform/powerray/messages:rover",
+        "//robotics/runtime:component",
+    ],
+)
+
+cc_test(
+    name = "access_units_test",
+    size = "small",
+    srcs = ["access_units_test.cpp"],
+    deps = [
+        ":access_units",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "picture_reader_test",
+    size = "small",
+    srcs = ["picture_reader_test.cpp"],
+    deps = [
+        ":picture_reader",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "rtsp_camera_test",
+    size = "small",
+    srcs = ["rtsp_camera_test.cpp"],
+    # Uses real connections, but only within this computer.
+    tags = ["requires-network"],
+    deps = [
+        ":ffmpeg",
+        ":rtsp_camera",
+        "//platform/powerray/messages:camera",
+        "//platform/powerray/recording:media_clock",
+        "//platform/powerray/testing:ffmpeg_test",
+        "//robotics/runtime:clock",
+        "//robotics/runtime:component",
+        "//robotics/runtime:ports",
+        "//robotics/runtime:settings",
+        "//robotics/runtime/testing:bench",
+        "//robotics/system:subprocess",
+        "//robotics/system:tcp",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_test(
+    name = "test_pattern_camera_test",
+    size = "small",
+    srcs = ["test_pattern_camera_test.cpp"],
+    deps = [
+        ":test_pattern_camera",
+        "//platform/powerray/recording:media_clock",
+        "//platform/powerray/testing:ffmpeg_test",
+        "//robotics/runtime/testing:bench",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)

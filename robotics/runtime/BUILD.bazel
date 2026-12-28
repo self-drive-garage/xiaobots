@@ -1,0 +1,166 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+# The part of an app that is the same for every robot: components, the DAG file that
+# connects them, and the two ways to run it. Nothing here may depend on //platform.
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "clock",
+    hdrs = ["clock.hpp"],
+)
+
+cc_library(
+    name = "ports",
+    srcs = ["ports.cpp"],
+    hdrs = ["ports.hpp"],
+)
+
+cc_library(
+    name = "settings",
+    srcs = ["settings.cpp"],
+    hdrs = ["settings.hpp"],
+    deps = ["@nlohmann_json//:json"],
+)
+
+cc_library(
+    name = "component",
+    hdrs = ["component.hpp"],
+    deps = [
+        ":clock",
+        ":ports",
+        ":settings",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_library(
+    name = "dag",
+    srcs = ["dag.cpp"],
+    hdrs = ["dag.hpp"],
+    deps = ["@nlohmann_json//:json"],
+)
+
+cc_library(
+    name = "graph",
+    srcs = ["graph.cpp"],
+    hdrs = ["graph.hpp"],
+    deps = [
+        ":clock",
+        ":component",
+        ":dag",
+        ":ports",
+        ":settings",
+    ],
+)
+
+cc_library(
+    name = "lifecycle",
+    srcs = ["lifecycle.cpp"],
+    hdrs = ["lifecycle.hpp"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":clock",
+        ":component",
+        ":graph",
+    ],
+)
+
+cc_library(
+    name = "executor",
+    srcs = ["executor.cpp"],
+    hdrs = ["executor.hpp"],
+    deps = [
+        ":clock",
+        ":graph",
+        ":lifecycle",
+        ":ports",
+    ],
+)
+
+cc_library(
+    name = "stop_on_signal",
+    srcs = ["stop_on_signal.cpp"],
+    hdrs = ["stop_on_signal.hpp"],
+)
+
+cc_test(
+    name = "ports_test",
+    size = "small",
+    srcs = ["ports_test.cpp"],
+    deps = [
+        ":ports",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "settings_test",
+    size = "small",
+    srcs = ["settings_test.cpp"],
+    deps = [
+        ":settings",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_test(
+    name = "dag_test",
+    size = "small",
+    srcs = ["dag_test.cpp"],
+    deps = [
+        ":dag",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_test(
+    name = "graph_test",
+    size = "small",
+    srcs = ["graph_test.cpp"],
+    deps = [
+        ":clock",
+        ":component",
+        ":dag",
+        ":graph",
+        ":ports",
+        "//robotics/runtime/testing:test_components",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_test(
+    name = "executor_test",
+    size = "small",
+    srcs = ["executor_test.cpp"],
+    deps = [
+        ":clock",
+        ":component",
+        ":dag",
+        ":executor",
+        ":graph",
+        ":ports",
+        "//robotics/runtime/testing:test_components",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_test(
+    name = "stop_on_signal_test",
+    size = "small",
+    srcs = ["stop_on_signal_test.cpp"],
+    deps = [
+        ":stop_on_signal",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)

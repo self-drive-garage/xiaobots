@@ -1,0 +1,28 @@
+# The language standard, in one place. C++23 is the newest published C++ standard; when
+# C++26 is out and Clang supports it, this is the line to change.
+build --cxxopt=-std=c++23 --host_cxxopt=-std=c++23
+
+# Stop at once when code reads an empty std::optional or past the end of a container. A
+# program that moves a robot must not go on with a wrong value.
+build --cxxopt=-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST
+
+# Strict warnings for our own code. Libraries from elsewhere are not our problem. Leaving a
+# field out of {.name = value} is fine: it keeps its default.
+build --features=external_include_paths --host_features=external_include_paths
+build --per_file_copt=//robotics/.*,//platform/.*@-Wall,-Wextra,-Wpedantic,-Wshadow,-Wconversion,-Wnon-virtual-dtor,-Wno-missing-designated-field-initializers,-Werror
+
+test --test_output=errors
+
+# Slower builds that watch the program while it runs. Use one at a time.
+#   bazel test --config=asan //...    memory errors
+#   bazel test --config=ubsan //...   undefined behaviour, such as an integer overflow
+#   bazel test --config=tsan //...    threads that use the same data at the same time
+# A checker is a library that has to lie next to the program. Bazel puts it there only for
+# programs that are linked dynamically.
+build:checked --copt=-O1 --copt=-g --strip=never --dynamic_mode=fully
+build:asan --config=checked --@llvm//config:asan=True
+build:ubsan --config=checked --@llvm//config:ubsan=True
+build:tsan --config=checked --@llvm//config:tsan=True
+
+# Your own settings, for example a cache folder. This file is not part of the repository.
+try-import %workspace%/user.bazelrc

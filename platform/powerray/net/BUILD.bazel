@@ -1,0 +1,58 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+# Reaching the rover over its own Wi-Fi while the computer stays online some other way.
+package(default_visibility = ["//platform/powerray:__subpackages__"])
+
+cc_library(
+    name = "wifi",
+    srcs = ["wifi.cpp"],
+    hdrs = ["wifi.hpp"],
+    deps = ["//robotics/system:subprocess"],
+)
+
+cc_library(
+    name = "relay",
+    srcs = ["relay.cpp"],
+    hdrs = ["relay.hpp"],
+    deps = [
+        "//robotics/system:file_descriptor",
+        "//robotics/system:tcp",
+    ],
+)
+
+cc_library(
+    name = "network_check",
+    srcs = ["network_check.cpp"],
+    hdrs = ["network_check.hpp"],
+    deps = [
+        ":wifi",
+        "//robotics/system:subprocess",
+    ],
+)
+
+cc_test(
+    name = "network_check_test",
+    size = "small",
+    srcs = ["network_check_test.cpp"],
+    deps = [
+        ":network_check",
+        ":wifi",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "relay_test",
+    size = "small",
+    srcs = ["relay_test.cpp"],
+    tags = ["requires-network"],
+    deps = [
+        ":relay",
+        "//robotics/system:file_descriptor",
+        "//robotics/system:tcp",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)

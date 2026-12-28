@@ -1,0 +1,14 @@
+// Simulation: the autonomous app without a robot.
+//
+// Only the camera and the rover are exchanged. A real simulator can take their place later:
+// it needs the same outputs, and the rest of the app does not notice.
+{
+    "extends": "autonomous.jsonc",
+    "description": "Try everything without a robot: a simple pretend rover and a test picture.",
+    "clock": "virtual",
+    "speed": 1,
+    "nodes": {
+        "camera": {"type": "TestPatternCamera", "lane": "main"},
+        "rover": {"type": "SimulatedRover", "lane": "main"}
+    }
+}
