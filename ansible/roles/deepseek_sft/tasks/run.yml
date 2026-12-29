@@ -69,32 +69,55 @@
               - --env=HF_HUB_OFFLINE=1
               - --env=PYTHONDONTWRITEBYTECODE=1
               - "--env=BASE_MODEL={{ deepseek_model_dir }}"
+              - "--env=DEEPSEEK_STREAM_ROOT=/work/streamed"
+              - "--env=DEEPSEEK_MASTER_DIR={{ deepseek_sft_master_dir }}"
               - "--env=NODE_RANK={{ 0 if inventory_hostname == 'blackwells0' else 1 }}"
               - "--volume={{ deepseek_model_dir }}:{{ deepseek_model_dir }}:ro"
               - "--volume={{ deepseek_install_dir }}/sft:/sft:ro"
               - "--volume={{ deepseek_sft_output }}/scratch:/work"
+              - "--volume={{ deepseek_sft_master_dir }}:{{ deepseek_sft_master_dir }}"
               - --workdir=/sft
               - --entrypoint=timeout
 
-        - name: Capture supervised tokens from the frozen TP8 model on disjoint rows
-          ansible.builtin.command:
-            argv: >-
-              {{ deepseek_sft_container +
-                 ['--env=SGLANG_EXTERNAL_MODEL_PACKAGE=sft_models', deepseek_image,
-                  '-k', '30s', '23h', 'python3', '/sft/extract.py'] }}
-          async: 86400
-          poll: 20
-          changed_when: true
+        - name: Check the host FP32 master mount
+          ansible.builtin.command: mountpoint -q "{{ deepseek_sft_master_dir }}"
+          register: deepseek_sft_mount
+          changed_when: false
+          failed_when: false
 
-        - name: Launch a single synchronous 16-rank optimizer across the hosts
+        - name: Create the host FP32 master directory
+          ansible.builtin.file:
+            path: "{{ deepseek_sft_master_dir }}"
+            state: directory
+            owner: deepseek
+            group: deepseek
+            mode: "0700"
+
+        - name: Allocate host RAM for streamed FP32 masters
+          ansible.builtin.command:
+            argv: [mount, -t, tmpfs, -o,
+                   "size=2300g,mode=0700,uid={{ ansible_facts.getent_passwd.deepseek[1] }},gid={{ ansible_facts.getent_passwd.deepseek[2] }}",
+                   tmpfs, "{{ deepseek_sft_master_dir }}"]
+          changed_when: true
+          when: deepseek_sft_mount.rc != 0
+
+        - name: Set the native distributed topology
+          ansible.builtin.set_fact:
+            deepseek_sft_nodes: "{{ 1 if deepseek_sft_mode == 'streamed' or ansible_play_hosts | length == 1 else 2 }}"
+            deepseek_sft_node_rank: "{{ 0 if ansible_play_hosts | length == 1 else (0 if inventory_hostname == 'blackwells0' else 1) }}"
+            deepseek_sft_master: "{{ '127.0.0.1' if ansible_play_hosts | length == 1 else hostvars.blackwells0.deepseek_node_ip }}"
+
+        - name: Launch real native-weight supervised training
           ansible.builtin.command:
             argv: >-
               {{ deepseek_sft_container +
                  ['--volume=' ~ deepseek_sft_output ~ ':/output', deepseek_image,
-                  '-k', '30s', '23h', 'torchrun', '--nnodes=2', '--nproc-per-node=8',
-                  '--node-rank=' ~ ('0' if inventory_hostname == 'blackwells0' else '1'),
-                  '--master-addr=' ~ hostvars.blackwells0.deepseek_node_ip,
-                  '--master-port=' ~ deepseek_sft_port, '--max-restarts=0', '/sft/fit.py'] }}
+                  '-k', '30s', '23h', 'python3', '-m', 'torch.distributed.run',
+                  '--nnodes=' ~ deepseek_sft_nodes|string, '--nproc-per-node=1',
+                  '--node-rank=' ~ deepseek_sft_node_rank|string,
+                  '--master-addr=' ~ deepseek_sft_master,
+                  '--master-port=' ~ deepseek_sft_port|string, '--max-restarts=0',
+                  '/sft/native_fit.py', '--mode', deepseek_sft_mode] }}
           async: 86400
           poll: 20
           changed_when: true
@@ -107,7 +130,17 @@
             owner: root
             group: deepseek
       always:
-        - name: Remove the role's transient examples and hidden states
+        - name: Release the host FP32 master tmpfs
+          ansible.builtin.command: umount "{{ deepseek_sft_master_dir }}"
+          changed_when: true
+          failed_when: false
+
+        - name: Remove the mount point and transient native state
+          ansible.builtin.file:
+            path: "{{ deepseek_sft_master_dir }}"
+            state: absent
+
+        - name: Remove the role's transient examples and native state
           ansible.builtin.file:
             path: "{{ deepseek_sft_output }}/scratch"
             state: absent

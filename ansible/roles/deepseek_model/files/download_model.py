@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage the pinned, public DeepSeek snapshot without an HF SDK or credentials.
+"""Stage a pinned, public model snapshot without an HF SDK or credentials.
 
 LFS files use their content SHA256; ordinary Git files use the Git *blob* SHA1,
 including its header. Downloads resume into private partial files. The completion
@@ -325,8 +325,8 @@ def validate_index(directory: Path, manifest: dict) -> None:
         raise ValueError("Invalid safetensors total tensor size")
 
 
-def load_manifest() -> dict:
-    return json.loads(Path(__file__).with_name("manifest.json").read_text())
+def load_manifest(path: Path | None = None) -> dict:
+    return json.loads((path or Path(__file__).with_name("manifest.json")).read_text())
 
 
 def run(args: argparse.Namespace) -> dict:
@@ -334,7 +334,7 @@ def run(args: argparse.Namespace) -> dict:
     if directory.is_symlink():
         raise ValueError("Model directory must not be a symlink")
     repository = getattr(args, "repository", REPOSITORY)
-    manifest = load_manifest()
+    manifest = load_manifest(getattr(args, "manifest", None))
     if manifest["revision"] != args.revision or manifest["repository"] != repository:
         raise ValueError("The pinned manifest does not match the requested checkpoint")
     space = preflight(directory, manifest, int(args.reserve_gib * 2 ** 30))
@@ -388,7 +388,8 @@ def run(args: argparse.Namespace) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir", required=True)
-    parser.add_argument("--repository", choices=(REPOSITORY,), default=REPOSITORY)
+    parser.add_argument("--manifest", type=Path, help="pinned file list; by default DeepSeek's, next to this script")
+    parser.add_argument("--repository", default=REPOSITORY)
     parser.add_argument("--revision", default=DEFAULT_REVISION)
     parser.add_argument("--reserve-gib", type=float, default=100)
     parser.add_argument("--workers", type=int, default=4)

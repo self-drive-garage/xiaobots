@@ -1,0 +1,31 @@
+---
+# A run needs three values, for example:
+#   ./run sft.yml -e sft_model=qwen -e sft_data=/absolute/folder -e sft_run=gear-fixes-1
+# Without sft_data and sft_run, the play only installs the trainer.
+sft_model: deepseek
+
+sft_learning_rate: 0.0001
+sft_epochs: 3  # Training stops earlier when the validation examples stop improving.
+sft_examples_per_step: 8
+sft_max_tokens: 16384  # The same limit for both models, so that both learn from the same examples.
+sft_seed: 0
+sft_max_gap_to_server: 0.1  # Nats per token between the trainer's DeepSeek and the live endpoint.
+sft_max_start_loss: 4  # Nats per token on the validation examples. A working model stays far below.
+sft_reserve_gib: "{{ deepseek_reserve_gib }}"
+
+sft_dir: "{{ deepseek_install_dir }}/trainer"
+sft_root: "{{ deepseek_root }}/training"
+sft_output: "{{ sft_root }}/{{ sft_run }}"
+sft_rank: "{{ sft_models[sft_model].rank }}"
+sft_gpus: "{{ sft_models[sft_model].gpus }}"
+sft_models:
+  deepseek:
+    path: "{{ deepseek_model_dir }}"
+    rank: 16
+    gpus: 8
+  qwen:
+    path: "{{ deepseek_root }}/qwen4-35b-a3b"
+    rank: 32
+    gpus: 1  # The longest examples need 93 of its 103 GB by calculation. Two GPUs share the layers if that is too tight.
+sft_qwen_repository: Qwen/Qwen4-35B-A3B
+sft_qwen_revision: c93e56b88723044caa5fb44d752795e41f7a0cc8

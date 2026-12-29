@@ -9,7 +9,7 @@ deepseek_model_dir: "{{ deepseek_root }}/model"
 deepseek_serving_model_dir: "{{ deepseek_model_dir }}"
 deepseek_api_port: 8000
 deepseek_rag_port: 18083
-deepseek_context_length: 131072
+deepseek_context_length: 1048576
 deepseek_download_workers: 12
 deepseek_reserve_gib: 60
 deepseek_driver_branch: "610"

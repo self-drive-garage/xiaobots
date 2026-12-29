@@ -1,0 +1,27 @@
+---
+- name: Create the folders for the trainer and its runs
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: deepseek
+    mode: "0750"
+  loop: ["{{ sft_dir }}", "{{ sft_root }}"]
+
+- name: Install the trainer, its tests and the example data
+  ansible.builtin.copy:
+    src: "{{ role_path }}/{{ item }}/"
+    dest: "{{ sft_dir }}/{{ item }}/"
+    owner: root
+    group: deepseek
+    mode: "0640"
+    directory_mode: "0750"
+  loop: [files, tests, examples]
+
+- name: Install the model downloader next to it
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../deepseek_model/files/download_model.py"
+    dest: "{{ sft_dir }}/files/download_model.py"
+    owner: root
+    group: deepseek
+    mode: "0640"

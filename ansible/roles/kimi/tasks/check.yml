@@ -1,0 +1,34 @@
+---
+- name: Check all eight GPUs
+  ansible.builtin.command: nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits
+  register: kimi_cards
+  failed_when: >-
+    kimi_cards.rc != 0 or kimi_cards.stdout_lines | length != 8 or
+    kimi_cards.stdout_lines | select('match', '^NVIDIA RTX PRO 6000 Blackwell.*?, 9[5-9][0-9]{3}$') | list | length != 8
+  changed_when: false
+  check_mode: false
+
+- name: Validate the rendered launch script with the current host addresses
+  ansible.builtin.command:
+    argv: [/bin/bash, -n]
+    stdin: "{{ lookup('template', 'engine.sh.j2') }}"
+  changed_when: false
+  check_mode: false
+
+# Feed the existing verifier and manifest through Ansible without installing either.
+- name: Calculate remaining disk requirements including partially downloaded shards
+  ansible.builtin.command:
+    argv: "{{ ['python3', '-c', lookup('file', role_path ~ '/../deepseek_model/files/download_model.py'),
+               '--metadata-only', '--manifest', '/dev/stdin'] + kimi_download_args }}"
+    stdin: "{{ kimi_manifest | to_json }}"
+    expand_argument_vars: false
+  register: kimi_space
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Report the selected snapshot and disk budget
+  ansible.builtin.assert:
+    that: kimi_space.rc == 0
+    fail_msg: "{{ kimi_space.stderr }}"
+    success_msg: "{{ kimi_space.stdout }}"

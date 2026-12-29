@@ -212,6 +212,24 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual({name for name in names if name.endswith(".safetensors")},
                          {f"model-{i:05d}-of-00048.safetensors" for i in range(1, 49)})
 
+    def test_another_model_is_pinned_by_its_own_manifest(self):
+        role = SCRIPT.parents[2] / "sft"
+        path = role / "files/qwen_manifest.json"
+        data = download.load_manifest(path)
+        self.assertEqual(data["total_bytes"], sum(f["size"] for f in data["files"]))
+        self.assertTrue({"config.json", "model.safetensors.index.json", "tokenizer_config.json", "tiktoken.model",
+                         "tokenization_qwen4.py", "encoding_qwen4.py"} <= {download.safe_name(f["path"]) for f in data["files"]})
+        defaults = (role / "defaults/main.yml").read_text().splitlines()
+        self.assertIn(f"sft_qwen_repository: {data['repository']}", defaults)
+        self.assertIn(f"sft_qwen_revision: {data['revision']}", defaults)
+        args = argparse.Namespace(model_dir=str(self.directory / "qwen"), manifest=path, repository=data["repository"],
+                                  revision=data["revision"], reserve_gib=0, metadata_only=True)
+        with patch.object(download.shutil, "disk_usage", return_value=argparse.Namespace(free=2**40)):
+            self.assertEqual(download.run(args)["remaining_download_bytes"], data["total_bytes"])
+            args.manifest = None
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                download.run(args)
+
     def test_service_preflight_never_downloads_missing_files(self):
         args = argparse.Namespace(model_dir=str(self.directory), revision=download.DEFAULT_REVISION,
                                   reserve_gib=0, metadata_only=False, check_only=True)

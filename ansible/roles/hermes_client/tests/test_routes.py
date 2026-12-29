@@ -42,6 +42,46 @@ class RouteTests(unittest.TestCase):
         self.patch = env.from_string((ROLE / "templates/managed-config.yaml.j2").read_text()).render(
             hermes_client_tunnels=[DIRECT, RAG], hermes_client_context_length=131072)
 
+    def test_kimi_is_an_additive_independent_provider(self):
+        play, = YAML().load(ROLE.parents[1] / "hermes-kimi.yml")
+        defaults = YAML().load(ROLE.parent / "kimi/defaults/main.yml")
+        route, = play["vars"]["hermes_client_tunnels"]
+        env = Environment(undefined=StrictUndefined, trim_blocks=True)
+        env.filters["to_json"] = json.dumps
+        route.update(remote=defaults["kimi_api_port"], context_length=defaults["kimi_context_length"])
+        agent = tunnel.config(SERVER, self.root, route)
+        self.assertEqual(agent["Label"], "com.samehm.hermes.kimi-tunnel")
+        self.assertIn("127.0.0.1:18082:127.0.0.1:8001", agent["ProgramArguments"])
+        template = env.from_string((ROLE / "templates/kimi-config.yaml.j2").read_text())
+        patch_text = template.render(hermes_client_tunnels=[route])
+        self.cfg.write_text("""model: {provider: 'custom:legion', default: existing}
+providers:
+  legion: {base_url: 'https://other.example/v1'}
+agent:
+  reasoning_overrides: {existing: low}
+auxiliary:
+  compression: {provider: 'custom:legion'}
+""")
+        self.assertTrue(profile.update(self.cfg, patch_text))
+        doc = YAML().load(self.cfg)
+        self.assertEqual(doc["model"], {"provider": "custom:legion", "default": "existing"})
+        self.assertEqual(doc["providers"]["legion"]["base_url"], "https://other.example/v1")
+        self.assertEqual(doc["auxiliary"]["compression"]["provider"], "custom:legion")
+        kimi = doc["providers"]["kimi"]
+        model = "moonshotai/Kimi-K3.1-Pro"
+        self.assertEqual(kimi["base_url"], "http://127.0.0.1:18082/v1")
+        self.assertEqual(kimi["api_mode"], "chat_completions")
+        self.assertEqual(kimi["key_env"], "XIAOBOTS_DEEPSEEK_API_KEY")
+        self.assertEqual(kimi["default_model"], model)
+        self.assertEqual(kimi["models"][model], {
+            "context_length": 131072, "supports_tools": True, "supports_vision": False,
+            "supports_reasoning": True, "reasoning_efforts": ["low", "high", "max"],
+        })
+        self.assertEqual(doc["agent"]["reasoning_overrides"], {"existing": "low", model: "high"})
+        self.assertFalse(profile.update(self.cfg, patch_text))
+        self.assertTrue(profile.update(self.cfg, self.patch))
+        self.assertEqual(YAML().load(self.cfg)["providers"]["kimi"], kimi)
+
     def test_fresh_profile_and_repeat(self):
         self.assertTrue(profile.update(self.cfg, self.patch))
         doc = YAML().load(self.cfg)
@@ -83,10 +123,12 @@ terminal:
         self.assertFalse(profile.update(self.cfg, self.patch))
 
     def test_foreign_provider_and_config_symlink_are_preserved(self):
-        original = "providers:\n  blackwells1:\n    base_url: https://example.invalid\n"
-        self.cfg.write_text(original)
-        with self.assertRaises(ValueError):
-            profile.update(self.cfg, self.patch)
+        for field in ("base_url", "api", "url"):
+            original = f"providers:\n  blackwells1:\n    {field}: https://example.invalid\n"
+            self.cfg.write_text(original)
+            with self.assertRaises(ValueError):
+                profile.update(self.cfg, self.patch)
+            self.assertEqual(self.cfg.read_text(), original)
         link = self.root / "symlink.yaml"
         link.symlink_to(self.cfg)
         with self.assertRaises(ValueError):
