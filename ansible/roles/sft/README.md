@@ -35,7 +35,11 @@ are excluded.
 
 The [recipe](files/recipe.yaml) adapts NVIDIA's [Flash LoRA example](https://github.com/NVIDIA-NeMo/Automodel/blob/5dafb6a4717bb914b144ed457d7b9a10bdefb1b8/examples/vlm_finetune/nemochonk/nemochonk_flash_medpix_packed_lora_gb300.yaml)
 for text, FSDP2, 16-way expert parallelism, PyTorch attention and expert dispatch,
-Flash Linear Attention, AdamW, and activation checkpointing. It trains rank-16
+Flash Linear Attention, AdamW, and activation checkpointing. Hybrid sharding
+keeps non-expert parameter gathers within each eight-GPU host. The two hosts
+synchronize adapter gradients and share all 16 expert ranks. The training
+container uses four NCCL socket threads with four sockets per thread to
+parallelize transfers over the inter-host link. It trains rank-16
 LoRA adapters on the decoder and multi-token prediction projections. The
 vision tower is omitted. The routed experts are frozen but expand to BF16 at
 load time. The [published measurements](https://docs.nvidia.com/nemo/automodel/model-coverage/vision-language-models/mistralai/NemoChonk-Flash-422B-A24B-Preview)
