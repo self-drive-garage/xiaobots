@@ -1,7 +1,6 @@
 """Build a single offline report of the saved outputs, timings and grades."""
 
 import argparse
-import csv
 import html
 import json
 import os
@@ -21,31 +20,10 @@ def cell(x):
 
 
 def build(run):
-    summary = read(run / "summary.json")
-    with (run / "scores.csv").open() as f:
-        rows = list(csv.DictReader(f))
-    questions = read(ROOT / "knowledge/questions.json")
-    rubrics = read(ROOT / "knowledge/rubric.json")
-    data = []
-    for row in rows:
-        k = row["case"]
-        task = row["benchmark"] + "-" + k
-        raw = read(run / row["model"] / (task + ".json"))
-        if row["benchmark"] == "knowledge":
-            prompt = questions[k]
-            rubric = rubrics[k]
-        else:
-            prompt = (ROOT / "engineering" / k / "input/TASK.md").read_text()
-            rubric = read(ROOT / "engineering" / k / "rubric.json")
-        data.append(
-            dict(
-                row,
-                answer=raw["answer"],
-                task=task,
-                prompt=prompt,
-                criteria_list=rubric["criteria"],
-            )
-        )
+    snapshot = read(run / "score-snapshot.json")
+    if snapshot["run"] != run.name:
+        raise ValueError("Wrong trial in score snapshot")
+    summary, data = snapshot["summary"], snapshot["rows"]
 
     def table(head, values):
         return (
@@ -108,6 +86,28 @@ summary{cursor:pointer;font-weight:600} .yes{color:#007153} .no{color:#93380a} l
             ],
         )
     )
+    separate = first["excluding_near_transfer"]
+    near = first["near_transfer"]
+    parts.append(
+        "<h2>Sensitivity to related training examples</h2>"
+        "<p>Cases " + cell(", ".join(snapshot["near_transfer"])) +
+        " reuse familiar solution patterns. The full scores above include them.</p>"
+    )
+    parts.append(table(
+        [
+            "Model",
+            f"Excluding related / {separate['questions_total']}",
+            f"{separate['groups_total']} groups",
+            f"Executable / {separate['code_total']}",
+            f"Related only / {near['questions_total']}",
+        ],
+        [
+            [names[m], scores["knowledge"], str(scores["group_percent"]) + "%",
+             scores["code"], s["near_transfer"]["knowledge"]]
+            for m, s in summary.items()
+            for scores in [s["excluding_near_transfer"]]
+        ],
+    ))
     original = first["original"]
     parts.append(
         "<h2>Original questions only</h2><p>Use this subset for comparisons with the historical benchmark. These questions already count toward the full score above.</p>"
@@ -178,8 +178,8 @@ function render(){
  const out=document.querySelector('#out');out.replaceChildren();
  for(const r of rows.filter(r=>r.task===task.value&&(!model.value||model.value===r.model))){
   document.querySelector('#prompt').textContent=r.prompt;
-  const a=add(out,'article','');const passed=r.passed==='1';
-  add(a,'strong',names[r.model]+' · '+(r.score?r.score+'/5 · ':'')+(passed?'Pass':r.state==='complete'?'Miss':r.state),passed?'yes':'no');
+  const a=add(out,'article','');const passed=r.passed===1;
+  add(a,'strong',names[r.model]+' · '+(r.score!==null?r.score+'/5 · ':'')+(passed?'Pass':r.state==='complete'?'Miss':r.state),passed?'yes':'no');
   add(a,'p',r.elapsed_s+' s · '+(r.stream_tps||'—')+' tok/s · '+r.generated+' tokens · '+r.tools+' file operations · '+r.words+' words');
   add(a,'pre',r.answer||'No final answer received.');
   if(r.note)add(a,'p',r.note);

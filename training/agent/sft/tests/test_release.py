@@ -45,6 +45,17 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual(json.loads(text), {"messages": splits[split][0]["messages"]})
             self.assertTrue(text.endswith("\n"))
 
+    def test_unapproved_platform_data_cannot_be_staged_even_if_repinned(self):
+        path = self.folder / "train.jsonl"
+        row = json.loads(path.read_text())
+        for source in ["xiaobots/platform/local/design.md", "xiaobots/platform/powerray/file.cpp"]:
+            with self.subTest(source=source):
+                row["sources"][0]["source"] = source
+                path.write_text(json.dumps(row) + "\n")
+                with patch.object(release, "DIGEST", data.digest(self.folder)):
+                    with self.assertRaisesRegex(data.DataError, "Unapproved platform"):
+                        release.export(self.folder)
+
     def test_existing_file_is_preserved_and_partial_export_is_removed(self):
         dest = self.folder / "staging"
         dest.mkdir()

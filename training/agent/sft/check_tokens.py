@@ -1,21 +1,20 @@
-"""Encode the staged chats identically in the offline check and NeMo training."""
+"""Encode staged chats for NeMo and verify the completed run on rank zero."""
 
+import argparse
 import json
+import math
 from pathlib import Path
-
-import torch
-import yaml
-from nemo_automodel.components.datasets.vlm.datasets import PreTokenizedDatasetWrapper
 
 DATA = Path("/data")
 ROWS = {"train": 992, "validation": 166}
 RANKS = 16
 
 
-def load_rows(split, tokenizer):
-    """NeMo passes the NemoChonkProcessor to factories with a tokenizer argument."""
+def read_examples(split):
+    """Keep Unicode separators inside strings, as in the release loader."""
     expected = ROWS[split]
-    lines = (DATA / f"{split}.jsonl").read_text(encoding="utf-8").splitlines()
+    with (DATA / f"{split}.jsonl").open(encoding="utf-8") as stream:
+        lines = list(stream)
     if len(lines) != expected:
         raise ValueError(f"{split} needs {expected} rows, got {len(lines)}")
 
@@ -30,7 +29,15 @@ def load_rows(split, tokenizer):
         ):
             raise ValueError(f"{split} line {number} needs one plain user and assistant pair")
         examples.append({"conversation": messages})
+    return examples
 
+
+def load_rows(split, tokenizer):
+    """NeMo passes the NemoChonkProcessor to factories with a tokenizer argument."""
+    import torch
+    from nemo_automodel.components.datasets.vlm.datasets import PreTokenizedDatasetWrapper
+
+    examples = read_examples(split)
     # A single attempt prevents the wrapper from substituting another row on error.
     encoded = PreTokenizedDatasetWrapper(examples, tokenizer, max_retries=1, inject_fake_images=False)
     [marker], eos = tokenizer.assistant_turn_markers()
@@ -58,7 +65,36 @@ def load_rows(split, tokenizer):
     return rows
 
 
+def verify_run(root, expected_tokens):
+    """Check the published adapter and every NeMo validation record on the host."""
+    files = list(root.glob("epoch_*/model/adapter_model.safetensors"))
+    if len(files) != 1 or not files[0].is_file() or files[0].stat().st_size < 1024:
+        raise ValueError("Missing or ambiguous LoRA output")
+    with (root / "validation.jsonl").open(encoding="utf-8") as stream:
+        records = [json.loads(line) for line in stream]
+    # NeMo logs zero-based optimizer steps. -1 is the pre-update baseline.
+    if [row["step"] for row in records] != [-1, 9, 19, 29, 39, 49, 59, 61]:
+        raise ValueError("Missing, repeated or out-of-order validation steps")
+    for row in records:
+        loss = row["val_loss"]
+        if type(loss) not in (int, float) or not math.isfinite(loss) or loss < 0:
+            raise ValueError(f"Invalid validation loss at step {row['step']}")
+        if row["num_label_tokens"] != expected_tokens:
+            raise ValueError(f"Unexpected number of supervised validation tokens at step {row['step']}")
+    return files[0]
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--verify-run", nargs=2, metavar=("CHECKPOINTS", "LABEL_TOKENS"))
+    args = parser.parse_args()
+    if args.verify_run:
+        root, expected = args.verify_run
+        print(verify_run(Path(root), int(expected)))
+        return
+
+    import torch
+    import yaml
     from nemo_automodel.components.config.loader import ConfigNode
     from nemo_automodel.recipes._typed_config import RecipeConfig
 

@@ -1,5 +1,6 @@
 """Verify both sides of the controller / candidate boundary without real inputs."""
 
+import hashlib
 import io
 import json
 import tempfile
@@ -83,3 +84,72 @@ class PrepareTest(unittest.TestCase):
         env = patch.dict("os.environ", TEST_ROOT=str(REPO / "tmp"))
         with env, self.assertRaisesRegex(ValueError, "outside"):
             private_root("TEST_ROOT", "ignored")
+
+
+class HistoryTest(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        current = root / "sft-data"
+        (current / "audit").mkdir(parents=True)
+        (current / "audit/checks.json").write_text(json.dumps({"dataset": prepare.release.DIGEST}))
+        self.manifest = root / "runs/release.json"
+        self.manifest.parent.mkdir()
+        snapshot = root / "original"
+        snapshot.mkdir()
+        sums = {}
+        for split, count in [("train", 350), ("validation", 55), ("test", 56)]:
+            content = "".join(json.dumps(row(n)) + "\n" for n in range(1, count + 1)).encode()
+            name = split + ".jsonl"
+            sums[name] = hashlib.sha256(content).hexdigest()
+            (snapshot / name).write_bytes(content + b'{"later": true}\n')
+        self.manifest.write_text(json.dumps(sums))
+        previous = prepare.data.digest(snapshot)
+        self.archive = root / ".private/robotics-releases" / previous[:12] / "sft-data"
+        self.archive.parent.mkdir(parents=True)
+        snapshot.rename(self.archive)
+        self.splits = {"test": [row(n) for n in range(1, 168)]}
+        self.contracts = {f"{n:02}": f"Implement f{n}" for n in range(1, 17)}
+        stack.enter_context(
+            patch.multiple(
+                prepare,
+                ROOT=root,
+                SFT=current,
+                PREDECESSOR=previous,
+                ORIGINAL_CONTRACTS=prepare.fingerprint(self.contracts),
+            )
+        )
+
+    def test_preserves_historical_prompts_but_allows_answer_corrections(self):
+        self.splits["test"][0]["messages"][1]["content"] = "corrected"
+        self.splits["test"][56] = row("updated")
+        prepare.check_history(self.splits, self.contracts)
+
+    def test_original_cohort_includes_question_56_and_its_metadata(self):
+        for key in ("messages", "split_group", "task_type"):
+            changed = row(56)
+            changed[key] = "design" if key == "task_type" else row("changed")[key]
+            self.splits["test"][55] = changed
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "question 56"):
+                prepare.check_history(self.splits, self.contracts)
+
+    def test_checks_all_three_original_prefixes(self):
+        sums = json.loads(self.manifest.read_text())
+        for name in sums:
+            self.manifest.write_text(json.dumps({**sums, name: "0" * 64}))
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "prefix"):
+                prepare.check_history(self.splits, self.contracts)
+
+    def test_rejects_changed_snapshot_and_contract(self):
+        with self.assertRaisesRegex(ValueError, "API contracts"):
+            prepare.check_history(self.splits, {**self.contracts, "01": "different API"})
+        (self.archive / "train.jsonl").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "snapshot"):
+            prepare.check_history(self.splits, self.contracts)
+
+    def test_rejects_stale_current_audit(self):
+        audit = prepare.SFT / "audit/checks.json"
+        audit.write_text(json.dumps({"dataset": prepare.PREDECESSOR}))
+        with self.assertRaisesRegex(ValueError, "dataset audit"):
+            prepare.check_history(self.splits, self.contracts)

@@ -42,6 +42,7 @@
     - Dockerfile
     - recipe.yaml
     - "{{ sft_code_dir }}/check_tokens.py"
+    - "{{ sft_code_dir }}/validation_recipe.py"
     - train.sh
 
 - name: Save provenance without private example text

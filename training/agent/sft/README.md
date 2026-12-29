@@ -22,7 +22,9 @@ The release helper verifies the combined SHA-256 before and after loading.
 It prints counts and hashes. An optional second argument names an existing
 private directory for new message-only training and validation files.
 Test answers and source metadata stay on the controller. Keep the private
-dataset and exports outside Git.
+dataset and exports outside Git. Review both message text and source scope
+before pinning a release. The exporter refuses unapproved platform sources.
+The current release replaces private design examples with debugging exercises.
 
 ## Examples
 
@@ -33,10 +35,16 @@ and one assistant answer per line. Knowledge rows record `concept`, `task_type`,
 The shared validator also handles legacy incidents. The Flash exporter keeps
 only the two messages in each training and validation row.
 
+Legacy tool arguments must match the supported schema in [data.py](data.py).
+Complete traces answer every call. An incident may explicitly use
+`tool_call_target: true` to end on a learned request. Replay edits and tests
+against the pre-fix source before accepting an incident. The synthetic
+heading-controller test demonstrates this check with an in-memory fixture.
+
 | Split | Rows | Groups | Use |
 |---|---:|---:|---|
-| Training | 992 | 322 | One pass, 62 updates of 16 examples |
-| Validation | 166 | 65 | Validation loss over 30,393 supervised tokens after the pass |
+| Training | 992 | 320 | One pass, 62 updates of 16 examples |
+| Validation | 166 | 65 | 31,666 supervised tokens at baseline, every ten updates and after update 62 |
 | Test | 167 | 68 | Held out on the controller |
 
 The native Tekken processor renders a low-effort empty thinking block and

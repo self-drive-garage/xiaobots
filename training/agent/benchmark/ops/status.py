@@ -7,7 +7,7 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from bench import DEFAULT_RUN, HOSTS, ROOT, run_name, work_items
+from bench import DEFAULT_RUN, FINAL_STATES, HOSTS, ROOT, run_name, work_items
 
 
 def progress(folder, suite):
@@ -28,14 +28,14 @@ def main():
     parser.add_argument("--run", type=run_name, default=DEFAULT_RUN)
     parser.add_argument("--model", choices=HOSTS)
     parser.add_argument("--suite", choices=["knowledge", "engineering", "pilot"])
-    parser.add_argument("--ready", action="store_true", help="fail if any records are missing")
+    parser.add_argument("--ready", action="store_true", help="fail for missing or unresolved records")
     args = parser.parse_args()
     ready = True
     for model in [args.model] if args.model else HOSTS:
         folder = ROOT / "runs" / args.run / model
         for suite in [args.suite] if args.suite else ["knowledge", "engineering", "pilot"]:
             total, counts = progress(folder, suite)
-            finished = sum(counts.values())
+            finished = sum(counts[status] for status in FINAL_STATES)
             print(model, suite, f"{finished}/{total}", dict(counts))
             ready &= finished == total
     return int(args.ready and not ready)

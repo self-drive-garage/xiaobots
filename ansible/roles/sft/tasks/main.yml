@@ -33,20 +33,14 @@
   retries: 2880
   delay: 30
 
-- name: Verify that rank zero published a nonempty adapter and validation metrics
+- name: Verify the adapter and full validation trajectory on rank zero
   ansible.builtin.command:
-    argv: [python3, "-", "{{ sft_run_dir }}/output/checkpoints"]
-    stdin: |
-      import json, math, pathlib, sys
-      root = pathlib.Path(sys.argv[1])
-      files = list(root.glob("epoch_*/model/adapter_model.safetensors"))
-      if len(files) != 1 or files[0].stat().st_size < 1024:
-          sys.exit("Missing or ambiguous LoRA output")
-      metrics = json.loads((root / "validation.jsonl").read_text().splitlines()[-1])
-      if not math.isfinite(float(metrics["val_loss"])):
-          sys.exit("Invalid validation loss")
-      if metrics["num_label_tokens"] != 30393:
-          sys.exit("Unexpected number of supervised validation tokens")
-      print(files[0])
+    argv:
+      - python3
+      - -B
+      - "{{ sft_run_dir }}/files/check_tokens.py"
+      - --verify-run
+      - "{{ sft_run_dir }}/output/checkpoints"
+      - "31666"
   when: inventory_hostname == 'blackwells1'
   changed_when: false
