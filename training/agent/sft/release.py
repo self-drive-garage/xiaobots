@@ -7,7 +7,8 @@ from pathlib import Path
 
 import data
 
-DIGEST = "bbc681007708d3a1219e0f3e623c1180cd467855d7465a91fd5c8f5dc3e56b89"
+DIGEST = "6912fc7945b2a33ad5fd2b0c12279f011e92b12352b10921f7903f9b88895530"
+PLATFORM_REVISION = "6fd015408f3b09ccc9fde6a033e59269d1371afae70d0240f58e60c65fd1c7b0"
 
 
 def load_verified(folder):
@@ -19,6 +20,16 @@ def load_verified(folder):
         raise data.DataError("The dataset changed during validation")
     for rows in splits.values():
         for row in rows:
+            # Removing metadata does not remove design details from answers.
+            # Only reviewed platform files at the frozen public revision qualify.
+            for ref in row.get("sources", []):
+                source = ref["source"]
+                if source.startswith("xiaobots/platform/") and not (
+                    source.startswith("xiaobots/platform/powerray/")
+                    and ".." not in Path(source).parts
+                    and ref["locator"].startswith(PLATFORM_REVISION + ",")
+                ):
+                    raise data.DataError("Unapproved platform source in the release")
             messages = row["messages"]
             if (row.get("tools") or [m["role"] for m in messages] != ["user", "assistant"]
                     or any(set(m) != {"role", "content"} for m in messages)):

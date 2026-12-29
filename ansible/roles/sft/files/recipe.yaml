@@ -2,7 +2,7 @@
 # examples/vlm_finetune/nemochonk/nemochonk_flash_medpix_packed_lora_gb300.yaml
 # Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-recipe: FinetuneRecipeForVLM
+recipe: validation_recipe.ValidationRecipe
 seed: 1234
 
 step_scheduler:
@@ -10,7 +10,8 @@ step_scheduler:
   local_batch_size: 1
   num_epochs: 1
   ckpt_every_steps: 62
-  val_every_steps: 62
+  val_every_steps: 10
+  validate_on_checkpoint: true
 
 dist_env:
   backend: nccl

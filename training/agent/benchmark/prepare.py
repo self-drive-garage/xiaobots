@@ -8,10 +8,15 @@ import sys
 from tempfile import NamedTemporaryFile
 
 from bench import CALIBRATION, CONTRACT_COUNT, QUESTION_COUNT
+from code_checks import fingerprint
 from paths import CODE, ROOT, SFT
 
 sys.path.insert(0, str(CODE.parent / "sft"))
+import data
 import release
+
+PREDECESSOR = "bbc681007708d3a1219e0f3e623c1180cd467855d7465a91fd5c8f5dc3e56b89"
+ORIGINAL_CONTRACTS = "385139cbd68d64490d5ff057243e04d7027ef8c5e421237de7a16b963e6e7574"
 
 
 def build(splits, contracts):
@@ -46,17 +51,33 @@ def build(splits, contracts):
     return {"questions": prompts, "index": index}
 
 
-def check_history():
-    """Keep the original comparison cohort verifiable without a second dataset."""
+def check_history(splits, contracts):
+    """Authenticate old prefixes and preserve the questions despite corrected answers."""
     audit = json.loads((SFT / "audit/checks.json").read_text())
     if audit["dataset"] != release.DIGEST:
         raise ValueError("the dataset audit does not match this release")
+    if fingerprint(contracts) != ORIGINAL_CONTRACTS:
+        raise ValueError("historical API contracts changed")
+    snapshot = SFT.parent / ".private/robotics-releases" / PREDECESSOR[:12] / "sft-data"
+    if data.digest(snapshot) != PREDECESSOR:
+        raise ValueError("historical dataset snapshot changed")
     sums = json.loads((ROOT / "runs/release.json").read_text())
     for split, count in [("train", 350), ("validation", 55), ("test", 56)]:
         name = split + ".jsonl"
-        prefix = b"".join((SFT / name).read_bytes().splitlines(keepends=True)[:count])
-        if hashlib.sha256(prefix).hexdigest() != sums[name]:
+        with (snapshot / name).open("rb") as stream:
+            lines = [stream.readline() for _ in range(count)]
+        if not lines[-1] or hashlib.sha256(b"".join(lines)).hexdigest() != sums[name]:
             raise ValueError(f"historical {split} prefix changed")
+        if split == "test":
+            for n, line in enumerate(lines, 1):
+                original = json.loads(line)
+                current = splits["test"][n - 1]
+                if (
+                    current["messages"][0] != original["messages"][0]
+                    or current["split_group"] != original["split_group"]
+                    or current["task_type"] != original["task_type"]
+                ):
+                    raise ValueError(f"historical test question {n} changed")
 
 
 def export(check=False):
@@ -65,7 +86,7 @@ def export(check=False):
     contracts = json.loads((dest / "contracts.json").read_text())
     files = build(splits, contracts)
     if check:
-        check_history()
+        check_history(splits, contracts)
         rubrics = json.loads((dest / "rubric.json").read_text())
         ids = {k for k in files["questions"] if k.isdecimal()}
         if set(rubrics) != ids or any(

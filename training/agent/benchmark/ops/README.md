@@ -12,9 +12,13 @@ bash ops/execute.sh flash all --run trial
 python3 -B ops/status.py --model flash --run trial --ready
 ```
 
-Check the four pilot outcomes before running the scored suites. Use the same fresh run name across models and tools. The default is `full`. The [status command](status.py) counts records, including failures, by suite. With `--ready` it exits nonzero for missing records. It makes no network requests.
+Check the four pilot outcomes before running the scored suites. Use the same fresh run name across models and tools. The default is `full`. The [status command](status.py) counts resolved attempts by suite, including model misses. With `--ready` it exits nonzero for missing records or unresolved errors. It makes no network requests.
+
+Ordinary resumption skips all existing records. After verifying that a service failure affected a specific task, retry its `error` record explicitly. For example, use `bash ops/execute.sh flash knowledge --run trial --retry-errors --ids 02` for knowledge task 02. The client checks the model, prompt and any engineering fixture, then preserves the error in `prior_errors`. Timeouts, truncations and other model misses stand. Resolve every service error before scoring.
 
 To retrieve responses and code results, set `XIAOBOTS_BENCHMARK_SSH` to a trusted SSH alias on the controller. Optionally set `XIAOBOTS_BENCHMARK_REMOTE_DATA` to the remote data directory. It defaults to `robotics-benchmarks` relative to the remote home directory. Run `bash ops/fetch.sh trial` with rsync installed and the host key already verified.
+
+Fetch stages downloads privately and checks the whole batch for conflicts before installing files. It accepts a changed attempt only if a retry preserves the original infrastructure error and uses the same inputs. It checks candidate code results against the downloaded or existing responses. Use a fresh trial if prompts change. Leave historical runs and legacy summaries frozen.
 
 ## Check code
 
@@ -25,7 +29,13 @@ python3 -B ops/reference.py | python3 -B ops/verify_code.py reference --run tria
 python3 -B ops/verify_code.py flash --run trial
 ```
 
-Require a passing reference calibration before grading model code. Each contract task gets a fresh, offline, non-root container with resource limits and a read-only checker. The evaluator stores only results. Keep candidate programs off the host interpreter. Use the [grader](../grade.py) for the rubric review.
+Use the same code revision, checker and contracts on both machines. Keep a local copy of the pinned SFT release on the controller. The grader verifies the reference answers against that release and checks the run, checker, contracts, image, model and response fingerprints. Require a passing reference calibration before grading model code. If the calibration changes, repeat every candidate check against it.
+
+Each contract task gets a fresh, offline, non-root container with resource limits and a read-only checker. Keep candidate programs off the host interpreter. A candidate that exceeds its CPU or in-container time limit fails that case. The evaluator limits stdout and stderr to 8 KiB each. Unexpected exits, excessive output, bad checker responses and host timeouts require review. The evaluator saves the other results and exits nonzero for unresolved cases.
+
+Inspect each `review` in the private results. Fix infrastructure problems and rerun the evaluator on the **same saved answers**. If inspection confirms that the candidate supplied invalid syntax, ambiguous code blocks or a missing interface, record that decision with `python3 -B ops/verify_code.py flash --run trial --confirm-failure 02`, substituting the affected IDs. This preserves the original checker review and executes no code. Infrastructure failures cannot be confirmed as candidate misses.
+
+Fetch the resolved results again before using the [grader](../grade.py) for rubric review. Blinding fixes the submission, rubric and executable result for each graded answer. Scoring saves `score-snapshot.json` for report rendering. Keep this file private because it contains prompts, answers and grades.
 
 ## Optional manual model launch
 

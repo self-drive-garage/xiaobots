@@ -42,6 +42,12 @@ load time. The [published measurements](https://docs.nvidia.com/nemo/automodel/m
 use GB300 GPUs. Memory fit and training speed on this two-node PCIe configuration
 remain unverified until a GPU run completes.
 
+The [validation recipe](../../../training/agent/sft/validation_recipe.py)
+measures the untrained adapter before the first update. It repeats the same
+validation pass after updates 10, 20, 30, 40, 50, 60 and 62. Rank zero records
+zero-based steps starting with -1 in `output/checkpoints/validation.jsonl`.
+The play requires all eight finite losses and 31,666 supervised tokens per pass.
+
 Each node runs a bounded `mistral-sft.service` unit. A service cleanup hook
 releases its own resources. On `blackwells1` the launcher first checks that
 Hermes is idle, records which replicas are running and stops them together.

@@ -10,11 +10,17 @@ use "incident" as the group. Both kinds share one group namespace. Only chat mes
 passed to the model.
 messages   OpenAI chat messages, including tool calls and their results. An assistant message may carry
            "reasoning_content", and "learn": false when it is only context. The last message is learned.
-tools      The function definitions available in this example, if any.
+tools      Function definitions with typed object parameters. Supported constraints include
+           properties, required, boolean additionalProperties, typed array items, scalar types,
+           enum and numeric minimum/maximum. Unsupported constraints fail validation.
+tool_call_target  Only for incidents. Set true to teach a tool request as the final prediction,
+           as in the synthetic swapped-axes example. Complete traces must answer every call
+           and finish with a learned assistant reply. Validation never executes a tool.
 notes      Optional review notes. These are never shown to the model.
 """
 import hashlib
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -53,6 +59,67 @@ def text(value, what, empty=False):
     need(empty or value.strip(), f"{what} is empty")
 
 
+PARAMETER_TYPES = {
+    "object": (dict,), "array": (list,), "string": (str,), "integer": (int,),
+    "number": (int, float), "boolean": (bool,), "null": (type(None),),
+}
+
+
+def check_schema(schema, where):
+    """Validate definitions once, including optional arguments absent from this trace."""
+    need(isinstance(schema, dict), f"{where}: expected a parameter schema")
+    kind = schema.get("type")
+    need(isinstance(kind, str) and kind in PARAMETER_TYPES, f"{where}: unsupported parameter type")
+    allowed = {"type", "description", "enum"}
+    if "enum" in schema:
+        need(isinstance(schema["enum"], list) and schema["enum"], f"{where}: invalid enum")
+        need(all(type(item) in PARAMETER_TYPES[kind] for item in schema["enum"]), f"{where}: enum type mismatch")
+    if kind == "object":
+        allowed.update(("properties", "required", "additionalProperties"))
+        fields, required = schema.get("properties", {}), schema.get("required", [])
+        need(isinstance(fields, dict), f"{where}: properties must be an object")
+        need(isinstance(required, list) and all(isinstance(k, str) and k in fields for k in required)
+             and len(set(required)) == len(required), f"{where}: invalid required properties")
+        need(isinstance(schema.get("additionalProperties", True), bool),
+             f"{where}: additionalProperties must be boolean")
+        for name, field in fields.items():
+            check_schema(field, f"{where}.{name}")
+    elif kind == "array":
+        allowed.add("items")
+        check_schema(schema.get("items"), f"{where}[]")
+    elif kind in ("integer", "number"):
+        allowed.update(("minimum", "maximum"))
+        for key in ("minimum", "maximum"):
+            if key in schema:
+                bound = schema[key]
+                need(type(bound) is int or (type(bound) is float and math.isfinite(bound)),
+                     f"{where}: invalid {key}")
+    need(set(schema) <= allowed, f"{where}: unsupported schema keywords {sorted(set(schema) - allowed)}")
+
+
+def check_argument(value, schema, where):
+    kind = schema["type"]
+    # bool subclasses int in Python but represents a different JSON type.
+    need(type(value) in PARAMETER_TYPES[kind], f"{where} must be {kind}")
+    if "enum" in schema:
+        need(value in schema["enum"], f"{where} is outside the enum")
+    if kind == "object":
+        fields = schema.get("properties", {})
+        for key in schema.get("required", []):
+            need(key in value, f"{where}: missing required argument {key}")
+        if not schema.get("additionalProperties", True):
+            need(value.keys() <= fields.keys(), f"{where}: undeclared argument")
+        for key in value.keys() & fields.keys():
+            check_argument(value[key], fields[key], f"{where}.{key}")
+    elif kind == "array":
+        for index, item in enumerate(value):
+            check_argument(item, schema["items"], f"{where}[{index}]")
+    elif kind in ("integer", "number"):
+        need(type(value) is int or math.isfinite(value), f"{where} must be finite")
+        need(schema.get("minimum", value) <= value <= schema.get("maximum", value),
+             f"{where} outside allowed range")
+
+
 def check_calls(calls, tools, where):
     """Return the ids that tool messages must answer."""
     need(isinstance(calls, list) and calls, f"{where}: tool_calls must be a non-empty list")
@@ -60,13 +127,15 @@ def check_calls(calls, tools, where):
     for call in calls:
         need(isinstance(call, dict) and isinstance(call.get("function"), dict), f"{where}: malformed tool call")
         name, arguments = call["function"].get("name"), call["function"].get("arguments")
-        need(name in tools, f"{where}: calls {name!r}, which is not in tools")
+        need(call.get("type", "function") == "function", f"{where}: expected a function call")
+        need(isinstance(name, str) and name in tools, f"{where}: calls {name!r}, which is not in tools")
         if isinstance(arguments, str):
             try:
                 arguments = json.loads(arguments)
             except ValueError:
                 raise DataError(f"{where}: the arguments of {name} are not valid JSON") from None
         need(isinstance(arguments, dict), f"{where}: the arguments of {name} must be a JSON object")
+        check_argument(arguments, tools[name], f"{where}: {name}")
         text(call.get("id"), f"{where}: the id of a tool call")
         ids.append(call["id"])
     need(len(set(ids)) == len(ids), f"{where}: two tool calls share an id")
@@ -98,15 +167,24 @@ def check_metadata(row):
 
 def check_example(row):
     need(isinstance(row, dict), "each line must be a JSON object")
-    unknown = set(row) - {"incident", "messages", "tools", "notes"} - KNOWLEDGE_KEYS
+    unknown = set(row) - {"incident", "messages", "tools", "notes", "tool_call_target"} - KNOWLEDGE_KEYS
     need(not unknown, f"unknown keys {sorted(unknown)}")
     check_metadata(row)
     text(row.get("notes", ""), "notes", empty=True)
     tools = row.get("tools", [])
     need(isinstance(tools, list) and all(isinstance(t, dict) and isinstance(t.get("function"), dict) for t in tools),
          "tools must be a list of function definitions")
-    names = [t["function"].get("name") for t in tools]
-    need(all(isinstance(n, str) and n for n in names) and len(set(names)) == len(names), "each tool needs its own name")
+    schemas = {}
+    for tool in tools:
+        need(tool.get("type", "function") == "function", "expected a function definition")
+        fn = tool["function"]
+        name = fn.get("name")
+        text(name, "tool name")
+        need(name not in schemas, "each tool needs its own name")
+        schema = fn.get("parameters", {"type": "object", "additionalProperties": False})
+        check_schema(schema, name)
+        need(schema["type"] == "object", f"{name}: parameters must describe an object")
+        schemas[name] = schema
 
     messages = row.get("messages")
     need(isinstance(messages, list) and messages, "messages must be a non-empty list")
@@ -120,7 +198,7 @@ def check_example(row):
         content = message.get("content")
         if role == "assistant":
             calls = message.get("tool_calls")
-            unanswered = check_calls(calls, names, where) if calls is not None else set()
+            unanswered = check_calls(calls, schemas, where) if calls is not None else set()
             text(content if content is not None or not calls else "", where, empty=bool(calls))
             if "reasoning_content" in message:
                 text(message["reasoning_content"], f"{where}: reasoning_content")
@@ -128,13 +206,18 @@ def check_example(row):
             expected = ("tool",) if unanswered else ("user",)
         elif role == "tool":
             text(content, where, empty=True)
-            need(message.get("tool_call_id") in unanswered, f"{where} does not answer an open tool call")
+            need(isinstance(message.get("tool_call_id"), str) and message["tool_call_id"] in unanswered,
+                 f"{where} does not answer an open tool call")
             unanswered.remove(message["tool_call_id"])
             expected = ("tool",) if unanswered else ("assistant",)
         else:
             text(content, where)
             expected = ("user",) if role == "system" else ("assistant",)
     need(len(messages) - 1 in learned(row), "the last message must be a learned assistant message")
+    target = row.get("tool_call_target", False)
+    need(isinstance(target, bool) and ("tool_call_target" not in row or "incident" in row),
+         "tool_call_target must be boolean and is only for incidents")
+    need(target == bool(unanswered), "unanswered tool calls require an explicit tool_call_target and vice versa")
     reasoned = {"reasoning_content" in m for m in learned(row).values()}
     need(len(reasoned) == 1, "either every learned message has reasoning_content or none does")
 
@@ -144,10 +227,21 @@ def learned(row):
     return {i: m for i, m in enumerate(row["messages"]) if m["role"] == "assistant" and m.get("learn", True)}
 
 
+CODE_SPANS = re.compile(r"(```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]+`|^(?: {4}|\t)[^\n]*)", re.M | re.S)
+
+
 def prompt_key(row):
-    """The last prompt without its layout, to spot the same question in two splits."""
-    words = json.dumps(row["messages"][:-1], ensure_ascii=False, sort_keys=True).casefold().split()
-    return hashlib.sha256(" ".join(words).encode()).hexdigest()
+    """Normalize prose before JSON escaping. Preserve code, arguments and tool output verbatim."""
+    prompt = []
+    for message in row["messages"][:-1]:
+        part = message.copy()
+        if message["role"] != "tool":
+            for key in ("content", "reasoning_content"):
+                if isinstance(part.get(key), str):
+                    chunks = CODE_SPANS.split(part[key])
+                    part[key] = [s if i % 2 else " ".join(s.casefold().split()) for i, s in enumerate(chunks)]
+        prompt.append(part)
+    return hashlib.sha256(json.dumps(prompt, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
 def load(folder):

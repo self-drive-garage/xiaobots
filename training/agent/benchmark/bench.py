@@ -10,7 +10,9 @@ import os
 import queue
 import socket
 import sys
+import threading
 import time
+from contextlib import suppress
 
 from paths import ROOT
 
@@ -39,6 +41,11 @@ HOSTS = {
     "kimi": (8001, "moonshotai/Kimi-K3.1-Pro"),
 }
 DEADLINE = 7200
+MAX_EVENT_BYTES = 1 << 20
+FINAL_STATES = {
+    "complete", "timeout", "generation_limit", "empty", "context_limit",
+    "unparsed_tool_request", "unexpected_tools",
+}
 now = time.monotonic
 
 
@@ -95,7 +102,21 @@ class Client:
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=end - start)
         calls, answer, reason, usage = {}, [], [], {}
         first = last = finish = reason_key = None
+        timer = None
         try:
+            # HTTPConnection.timeout is an inactivity limit. Interrupt the
+            # actual socket even if a partial header or SSE line keeps growing.
+            conn.connect()
+            stream = conn.sock
+
+            def expire():
+                with suppress(OSError):
+                    stream.shutdown(socket.SHUT_RDWR)
+
+            if end != float("inf"):
+                timer = threading.Timer(max(0, end - now()), expire)
+                timer.daemon = True
+                timer.start()
             conn.request(
                 "POST", "/v1/chat/completions", body=json.dumps(body).encode(), headers=self.headers
             )
@@ -103,9 +124,14 @@ class Client:
             if resp.status != 200:
                 # Error bodies can echo prompts or credentials.
                 raise ServiceError(f"HTTP {resp.status}")
-            for line in resp:
+            while True:
+                line = resp.readline(MAX_EVENT_BYTES + 1)
                 if now() > end:
                     raise TimeoutError()
+                if not line:
+                    break
+                if len(line) > MAX_EVENT_BYTES:
+                    raise ServiceError("oversized stream event")
                 if not line.startswith(b"data:"):
                     continue
                 raw = line[5:].strip()
@@ -145,8 +171,16 @@ class Client:
                     for k in ("name", "arguments"):
                         if fun.get(k):
                             tc["function"][k] += fun[k]
+        except (OSError, http.client.HTTPException) as exc:
+            if now() >= end:
+                raise TimeoutError() from exc
+            raise
         finally:
+            if timer is not None:
+                timer.cancel()
             conn.close()
+        if now() >= end:
+            raise TimeoutError()
         if not usage or not finish:
             raise ServiceError("missing finish or token accounting")
         msg = {"role": "assistant", "content": "".join(answer)}
@@ -169,11 +203,14 @@ class Client:
         return msg, stats
 
 
-def run(client, target, kind, key, jobs):
+def run(client, target, kind, key, jobs, retry_errors=False):
     ident = kind + "-" + key
     out = target / (ident + ".json")
+    previous = None
     if out.exists():
-        return
+        previous = json.loads(out.read_text())
+        if previous["status"] != "error" or not retry_errors:
+            return previous["status"]
     log = target / (ident + ".partial")
     if kind == "knowledge":
         prompt = json.loads((ROOT / "knowledge/questions.json").read_text())[key]
@@ -194,6 +231,12 @@ def run(client, target, kind, key, jobs):
         "status": "pending",
         "answer": "",
     }
+    if previous is not None:
+        if any(previous[k] != record[k] for k in ("id", "model", "prompt_sha256")):
+            raise ValueError(f"cannot retry changed inputs for {ident}")
+        if files is not None and previous.get("files_sha256") != sha(json.dumps(dict(files), sort_keys=True)):
+            raise ValueError(f"cannot retry changed files for {ident}")
+        record["prior_errors"] = previous.pop("prior_errors", []) + [previous]
 
     def checkpoint():
         record["elapsed_s"] = round(now() - started, 3)
@@ -273,12 +316,16 @@ def main():
     a.add_argument("--jobs", type=int, default=1)
     a.add_argument("--run", type=run_name, default=DEFAULT_RUN)
     a.add_argument("--ids", nargs="+")
+    a.add_argument("--retry-errors", action="store_true",
+                   help="retry only explicitly selected infrastructure errors and retain their records")
     args = a.parse_args()
     if socket.gethostname().split(".")[0] != os.environ.get("XIAOBOTS_BENCHMARK_HOST"):
         a.error("set XIAOBOTS_BENCHMARK_HOST to the approved serving machine’s short hostname")
     if not 1 <= args.jobs <= 16:
         a.error("invalid jobs")
     work = work_items(args.suite)
+    if args.retry_errors and (not args.ids or args.suite == "all"):
+        a.error("--retry-errors requires one suite and explicit --ids")
     if args.ids:
         if set(args.ids) - {k for _, k in work}:
             a.error("unknown case ID")
@@ -323,7 +370,9 @@ def main():
         def invoke(pair):
             endpoint = clients.get()
             clients.put(endpoint)
-            return run(endpoint, target, *pair, args.jobs)
+            if args.retry_errors and not (target / ("-".join(pair) + ".json")).is_file():
+                raise ValueError("cannot retry a missing attempt")
+            return run(endpoint, target, *pair, args.jobs, retry_errors=args.retry_errors)
 
         failed = 0
         for state in pool.map(invoke, work):

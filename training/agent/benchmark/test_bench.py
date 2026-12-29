@@ -2,13 +2,17 @@
 
 import io
 import json
+import socket
 import tempfile
+import threading
+import time
 import unittest
 from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import bench
+from ops import status
 from review import load_case, operate, review
 
 
@@ -132,7 +136,7 @@ class ClientTest(unittest.TestCase):
         with patch("http.client.HTTPConnection") as connection:
             response = connection.return_value.getresponse.return_value
             response.status = 200
-            response.__iter__.return_value = [
+            response.readline.side_effect = [
                 ("data: " + json.dumps(chunk) + "\n").encode() for chunk in chunks
             ] + [b"data: [DONE]\n"]
             msg, stats = bench.Client("qwen", "example").request([], [], 2048, float("inf"))
@@ -141,6 +145,64 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(json.loads(call["function"]["arguments"]), {"path": "example"})
         self.assertNotIn("intermediate", str(stats))
         self.assertEqual(stats["generated"], 10)
+
+    def test_partial_line_and_headers_cannot_extend_the_deadline(self):
+        def drip(listener, prefix, stop):
+            conn, _ = listener.accept()
+            with conn:
+                conn.recv(4096)
+                try:
+                    conn.sendall(prefix)
+                    for _ in range(150):
+                        if stop.wait(0.01):
+                            return
+                        conn.sendall(b"x")
+                except OSError:
+                    pass  # expected when the timer interrupts the client
+
+        for prefix in (b"HTTP/1.1 200 OK\r\nX-Test: ", b"HTTP/1.0 200 OK\r\n\r\ndata: "):
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                listener.listen(1)
+                stop = threading.Event()
+                worker = threading.Thread(target=drip, args=(listener, prefix, stop), daemon=True)
+                worker.start()
+                client = bench.Client("flash", "test")
+                client.port = listener.getsockname()[1]
+                start = time.monotonic()
+                try:
+                    with self.assertRaises(TimeoutError):
+                        client.request([], [], 1, start + 0.15)
+                    self.assertLess(time.monotonic() - start, 1.0)
+                finally:
+                    stop.set()
+                    worker.join(1)
+
+    def test_ready_requires_resolved_attempts_and_counts_model_misses(self):
+        argv = ["status", "--ready", "--model", "flash", "--suite", "knowledge"]
+        with patch("sys.argv", argv), redirect_stdout(io.StringIO()):
+            for state, code in [("error", 1), ("pending", 1), ("timeout", 0), ("complete", 0)]:
+                with self.subTest(state=state), patch.object(
+                    status, "progress", return_value=(1, status.Counter([state]))
+                ):
+                    self.assertEqual(status.main(), code)
+
+    def test_only_errors_can_be_retried_and_history_survives(self):
+        self.questions.write_text('{"01":"Prompt"}')
+        client = Mock(model="example", port=1)
+        client.request.side_effect = [bench.ServiceError("down"), bench.ServiceError("offline"),
+                                      ({"content": "ok"}, {"finish": "stop", "generated": 1, "stream_s": .1})]
+        args = (client, self.root, "knowledge", "01", 1)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(bench.run(*args), "error")
+            self.assertEqual(bench.run(*args), "error")
+            self.assertEqual(bench.run(*args, retry_errors=True), "error")
+            self.assertEqual(bench.run(*args, retry_errors=True), "complete")
+            self.assertEqual(bench.run(*args, retry_errors=True), "complete")
+        self.assertEqual(client.request.call_count, 3)
+        row = json.loads((self.root / "knowledge-01.json").read_text())
+        self.assertEqual([x["error"] for x in row["prior_errors"]],
+                         ["ServiceError: down", "ServiceError: offline"])
 
 
 if __name__ == "__main__":

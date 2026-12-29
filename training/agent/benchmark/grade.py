@@ -13,17 +13,22 @@ from bench import (
     CONTRACT_COUNT,
     DEFAULT_RUN,
     ENGINEERING_COUNT,
+    FINAL_STATES,
     HOSTS,
     knowledge_ids,
     run_name,
     sha,
 )
+import code_checks
+from ops.reference import references
+from prepare import release
 from paths import ROOT
 from review import digest, load_case
 
 MODELS = list(HOSTS)
 MINUTES = [2, 5, 15, 60, 120]
 ORIGINAL_COUNT = 56
+NEAR_TRANSFER = {"22", "79", "125"}
 
 
 def read(p):
@@ -53,6 +58,13 @@ def records(run, ids):
         or not set(contracts) <= set(ids)
     ):
         raise ValueError("Knowledge questions, index, rubrics and contracts do not agree")
+    config = code_checks.configuration(run, contracts, ROOT / "knowledge/check.py")
+    reference = code_checks.calibration(run, config, contracts.keys(), references())
+    code = {
+        model: code_checks.candidate(run, model, reference)
+        for model in MODELS
+        if (run / f"{model}-code.json").exists()
+    }
     engineering = [f"{num:02}" for num in range(1, ENGINEERING_COUNT + 1)]
     for suite, cases in [("knowledge", ids), ("engineering", engineering)]:
         for key in cases:
@@ -67,14 +79,23 @@ def records(run, ids):
                 rubric = read(ROOT / "engineering" / key / "rubric.json")
                 group = rubric["group"]
                 cat = rubric["kind"]
+            if (
+                len(rubric["criteria"]) != 5 or len(set(rubric["criteria"])) != 5
+                or rubric["required"] != [1, 2]
+            ):
+                raise ValueError(f"Invalid rubric for {task}")
             for model in MODELS:
                 folder = run / model
                 result = folder / (task + ".json")
                 if not result.exists():
                     continue
+                if result.is_symlink() or folder.is_symlink():
+                    raise ValueError(f"Unsafe submission path for {task}")
                 record = read(result)
                 if (
                     record["id"] != task
+                    or not isinstance(record["answer"], str)
+                    or (record["status"] == "complete" and not record["answer"].strip())
                     or record["prompt_sha256"] != sha(question)
                     or record["model"] != HOSTS[model][1]
                 ):
@@ -85,17 +106,11 @@ def records(run, ids):
                     raise ValueError(f"Engineering fixture changed for {task}")
                 check = None
                 if suite == "knowledge" and key in contracts:
-                    code = run / (model + "-code.json")
-                    if not code.exists():
+                    if model not in code:
                         continue
-                    check = read(code)[key]
-                    if not isinstance(check, dict) or check.get("status") not in {
-                        "pass",
-                        "fail",
-                        "review",
-                        "no_answer",
-                    }:
-                        raise ValueError(f"Invalid executable result for {model} {task}")
+                    check = code_checks.checked_result(code[model], reference, key, record)
+                    if check["status"] == "review":
+                        raise ValueError(f"Unresolved executable review for {model} {task}")
                 yield model, task, question, group, cat, rubric, check, record
 
 
@@ -108,13 +123,16 @@ def packets(run):
     for model, task, question, group, category, rubric, check, row in records(run, knowledge_ids()):
         id_ = model + "/" + task
         if row["status"] != "complete":
+            if id_ in keys:
+                raise ValueError(f"Submission no longer complete for {id_}")
             continue
         answer = row["answer"]
+        snapshot = code_checks.fingerprint([question, group, category, rubric, check, row])
         if id_ not in keys:
-            keys[id_] = [secrets.token_hex(5), sha(answer)]
+            keys[id_] = [secrets.token_hex(5), snapshot]
         label, checksum = keys[id_]
-        if sha(answer) != checksum:
-            raise ValueError("answer changed after blinding")
+        if snapshot != checksum:
+            raise ValueError("answer changed or grading inputs changed after blinding")
         if not packets[task]:
             packets[task] = {"question": question, "criteria": rubric["criteria"], "answers": {}}
         packets[task]["answers"][label] = {"text": answer, "checks": check}
@@ -140,7 +158,7 @@ def scores(run, interim=False):
         if set(values) & set(grades):
             raise ValueError("duplicate review " + str(path))
         grades.update(values)
-    data = []
+    data, details = [], []
     attempts = list(records(run, ids))
     expected = len(ids) + ENGINEERING_COUNT
     totals = Counter(item[0] for item in attempts)
@@ -155,14 +173,24 @@ def scores(run, interim=False):
         suite, num = task.split("-")
         complete = row["status"] == "complete"
         bits = note = label = ""
+        id_ = m + "/" + task
+        if row["status"] not in FINAL_STATES:
+            raise ValueError(f"unresolved infrastructure errors or invalid state for {id_}")
+        if not complete and id_ in keys:
+            raise ValueError(f"Submission no longer complete for {id_}")
         if complete:
-            label, checksum = keys[m + "/" + task]
-            if sha(row["answer"]) != checksum:
-                raise ValueError("answer changed after blinding")
+            if id_ not in keys:
+                raise ValueError(f"Missing blinded submission for {id_}")
+            label, checksum = keys[id_]
+            if code_checks.fingerprint([q, g, c, r, check, row]) != checksum:
+                raise ValueError("answer changed or grading inputs changed after blinding")
             if label not in grades:
                 raise ValueError("missing grade " + task + " " + label)
             bits, note = grades[label]
-            if len(bits) != 5 or not set(bits) <= set("01"):
+            if (
+                not isinstance(bits, str) or len(bits) != 5
+                or not set(bits) <= set("01") or not isinstance(note, str)
+            ):
                 raise ValueError("invalid grade " + task + " " + label)
         score = bits.count("1") if complete else None
         accepted = bool(
@@ -185,6 +213,7 @@ def scores(run, interim=False):
                 "passed": int(accepted),
                 "code": check["status"] if check else "",
                 "words": row["words"],
+                "started": row["started"],
                 "elapsed_s": row["elapsed_s"],
                 "generated": row["generated"],
                 "stream_tps": row["stream_tps"],
@@ -194,8 +223,10 @@ def scores(run, interim=False):
                 "note": note,
             }
         )
-    if any(r["state"] == "error" for r in data):
-        raise ValueError("unresolved infrastructure errors")
+        details.append(dict(
+            data[-1], task=task, prompt=q, criteria_list=r["criteria"],
+            required=r["required"], answer=row["answer"],
+        ))
     summary = {}
     for m in cohort:
         ds = [r for r in data if r["model"] == m]
@@ -208,6 +239,8 @@ def scores(run, interim=False):
         out = knowledge_summary(k)
         out.update(
             original=knowledge_summary(original),
+            near_transfer=knowledge_summary([r for r in k if r["case"] in NEAR_TRANSFER]),
+            excluding_near_transfer=knowledge_summary([r for r in k if r["case"] not in NEAR_TRANSFER]),
             transfer=sum(r["passed"] for r in x),
             gear=e[0]["score"],
             gear_hit=e[0]["criteria"].startswith("11"),
@@ -220,9 +253,8 @@ def scores(run, interim=False):
             valid = [r for r in rows if r["state"] == "complete"]
             tps = [r["stream_tps"] for r in valid if r["stream_tps"]]
             passing = [r for r in rows if r["passed"]]
-            raw = [read(run / m / (r["benchmark"] + "-" + r["case"] + ".json")) for r in rows]
-            times = [datetime.fromisoformat(r["started"]).timestamp() for r in raw]
-            wall = max(a + b["elapsed_s"] for a, b in zip(times, raw)) - min(times)
+            times = [datetime.fromisoformat(r["started"]).timestamp() for r in rows]
+            wall = max(a + b["elapsed_s"] for a, b in zip(times, rows)) - min(times)
             out[title] = {
                 "median_s": round(median(r["elapsed_s"] for r in valid), 1) if valid else None,
                 "median_passing_s": round(median(r["elapsed_s"] for r in passing), 1)
@@ -241,6 +273,11 @@ def scores(run, interim=False):
         writer.writeheader()
         writer.writerows(data)
     write(run / "summary.json", summary)
+    # Keep the presentation independent of later changes to live answers or rubrics.
+    write(run / "score-snapshot.json", {
+        "run": run.name, "dataset": release.DIGEST, "summary": summary,
+        "near_transfer": sorted(NEAR_TRANSFER, key=int), "rows": details,
+    })
     print(json.dumps(summary, indent=2))
 
 
