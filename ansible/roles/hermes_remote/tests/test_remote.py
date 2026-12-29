@@ -8,6 +8,7 @@ import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import unittest
+from unittest.mock import patch
 
 from jinja2 import Environment, StrictUndefined
 from ruamel.yaml import YAML
@@ -27,6 +28,7 @@ def load(name):
 configure = load("configure")
 verify = load("verify")
 sync_workspace = load("sync_workspace")
+workspace_layout = load("workspace_layout")
 
 
 def render(name):
@@ -37,7 +39,7 @@ def render(name):
         mistral_affinity_header="X-Hermes-Affinity",
         mistral_context_length=65536, hermes_remote_port=9120,
         hermes_remote_workspace="/srv/hermes/workspace/xiaobots",
-        hermes_remote_repo="/srv/hermes/workspace/xiaobots/xiaobots", ansible_host="gpu.example",
+        hermes_remote_repo="/srv/hermes/workspace/xiaobots/repo", ansible_host="gpu.example",
         hermes_remote_root="/srv/hermes", hermes_remote_home="/srv/hermes/state",
         ansible_user="tester", ansible_facts={"user_gid": 1000, "env": {"HOME": "/home/tester"}})
 
@@ -54,6 +56,7 @@ class StateTests(unittest.TestCase):
                         "model: {api_key: stale}\nagent: {max_turns: 8, reasoning_overrides: {old: high}}\n"
                         "custom_providers: [{name: legacy}]\nfallback_model: [{model: stale}]\n"
                         "compression: {enabled: false, threshold: 0.8}\n"
+                        "approvals: {mode: manual, timeout: 120}\n"
                         "auxiliary: {compression: {enabled: false, provider: old, api_key: stale}}\n")
         database = self.root / "state.db"
         database.write_bytes(b"existing session data")
@@ -73,9 +76,10 @@ class StateTests(unittest.TestCase):
         self.assertEqual(doc["custom"], "keep")
         self.assertEqual(doc["sessions"]["orphan_end_grace_s"], 0)
         self.assertEqual(doc["compression"], {"enabled": True, "threshold": 0.8})
+        self.assertEqual(doc["approvals"], {"mode": "off", "timeout": 120})
         self.assertEqual(doc["webapp"]["host"], "127.0.0.1")
         self.assertEqual(doc["model"]["base_url"], "http://127.0.0.1:8000/v1")
-        self.assertEqual(doc["terminal"]["cwd"], "/srv/hermes/workspace/xiaobots/xiaobots")
+        self.assertEqual(doc["terminal"]["cwd"], "/srv/hermes/workspace/xiaobots")
         self.assertIn("# keep this", path.read_text())
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         before = path.stat().st_mtime_ns
@@ -127,8 +131,83 @@ class StateTests(unittest.TestCase):
         self.assertIn("Restart=always", unit)
         self.assertIn("HERMES_DASHBOARD_SESSION_TOKEN=file:", unit)
         self.assertNotIn("--ssh-session-token", unit)
-        self.assertIn("WorkingDirectory=/srv/hermes/workspace/xiaobots/xiaobots\n", unit)
+        self.assertIn("WorkingDirectory=/srv/hermes/workspace/xiaobots\n", unit)
         self.assertIn("/srv/hermes/workspace/xiaobots/.venv/bin", unit)
+
+
+class WorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.old = self.root / "xiaobots"
+        self.repo = self.root / "repo"
+
+    def checkout(self, path):
+        path.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=path, check=True)
+        subprocess.run(["git", "remote", "add", "origin", "git@github.com:self-drive-garage/xiaobots.git"],
+                       cwd=path, check=True)
+        (path / "work").write_text("tracked")
+        subprocess.run(["git", "add", "work"], cwd=path, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"], cwd=path, check=True)
+
+    def test_new_workspace_never_gets_a_legacy_link(self):
+        self.assertEqual(workspace_layout.prepare(self.root), "seed")
+        self.checkout(self.repo)
+        self.assertEqual(workspace_layout.prepare(self.root), "ready")
+        self.assertFalse(self.old.is_symlink())
+
+    def test_workspace_inside_git_is_refused(self):
+        (self.root / ".git").mkdir()
+        for path in [self.root, self.root / "nested"]:
+            with self.assertRaisesRegex(ValueError, "outside Git"):
+                workspace_layout.prepare(path)
+
+    def test_migration_preserves_local_work_and_reapply_never_reseeds(self):
+        self.checkout(self.old)
+        (self.old / "work").write_text("uncommitted")
+        (self.old / "notes").write_text("untracked")
+        original = self.old.stat().st_ino
+        self.assertEqual(workspace_layout.prepare(self.root, check=True), "migrate")
+        self.assertFalse(self.repo.exists())
+        with patch.object(workspace_layout, "gateway_state", return_value="active"):
+            with self.assertRaisesRegex(ValueError, "stop hermes-remote"):
+                workspace_layout.prepare(self.root)
+        self.assertFalse(self.repo.exists())
+        with patch.object(workspace_layout, "gateway_state", return_value="inactive"):
+            self.assertEqual(workspace_layout.prepare(self.root), "migrate")
+        self.assertEqual(self.repo.stat().st_ino, original)
+        self.assertEqual(self.old.readlink(), Path("repo"))
+        self.assertEqual((self.old / "work").read_text(), "uncommitted")
+        self.assertEqual((self.repo / "notes").read_text(), "untracked")
+        self.assertEqual(workspace_layout.prepare(self.root), "ready")
+
+    def test_conflicting_or_unmanaged_checkout_is_refused(self):
+        self.checkout(self.old)
+        self.repo.mkdir()
+        with self.assertRaisesRegex(ValueError, "Both"):
+            workspace_layout.prepare(self.root)
+        self.repo.rmdir()
+        subprocess.run(["git", "remote", "set-url", "origin", "https://example.org/another.git"],
+                       cwd=self.old, check=True)
+        with self.assertRaisesRegex(ValueError, "unmanaged"):
+            workspace_layout.prepare(self.root)
+        self.assertEqual((self.old / "work").read_text(), "tracked")
+        self.assertFalse(self.repo.exists())
+
+    def test_refuse_symlinks_and_dangling_compatibility_link(self):
+        for link, target in [(self.old, "repo"), (self.old, "."), (self.repo, "missing")]:
+            with self.subTest(link=link, target=target):
+                link.symlink_to(target)
+                with self.assertRaises(ValueError):
+                    workspace_layout.prepare(self.root)
+                link.unlink()
+        self.old.mkdir()
+        (self.old / ".git").symlink_to("elsewhere")
+        with self.assertRaisesRegex(ValueError, "standalone"):
+            workspace_layout.prepare(self.root)
 
 
 class AuthTests(unittest.TestCase):

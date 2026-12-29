@@ -14,7 +14,7 @@
       - hermes_remote_source_dir == hermes_remote_root ~ '/hermes-agent'
       - hermes_remote_workspace == hermes_remote_root ~ '/workspace/xiaobots'
       - 1024 <= hermes_remote_port | int <= 65535
-      - hermes_remote_repo == hermes_remote_workspace ~ '/xiaobots'
+      - hermes_remote_repo == hermes_remote_workspace ~ '/repo'
       - 1024 <= mistral_api_port | int <= 65535
       - mistral_context_length | int > 0
 

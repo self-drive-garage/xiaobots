@@ -9,7 +9,7 @@ StartLimitBurst=5
 Type=simple
 User={{ ansible_user }}
 Group={{ ansible_facts.user_gid }}
-WorkingDirectory={{ hermes_remote_repo }}
+WorkingDirectory={{ hermes_remote_workspace }}
 Environment="HOME={{ ansible_facts.env.HOME }}"
 Environment="HERMES_HOME={{ hermes_remote_home }}"
 Environment="HERMES_DASHBOARD_SESSION_TOKEN=file:{{ hermes_remote_home }}/session-token"
