@@ -55,6 +55,8 @@ checkpoint:
 distributed:
   strategy: fsdp2
   dp_size: none
+  # One eight-way shard group per host. Experts still span all 16 ranks.
+  dp_replicate_size: 2
   tp_size: 1
   cp_size: 1
   pp_size: 1
