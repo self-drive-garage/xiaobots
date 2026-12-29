@@ -76,6 +76,7 @@ user.bazelrc
 # Private robotics evaluation and training inputs, outputs and local settings
 /sft-data*/
 /robotics-benchmarks/
+/benchmarks/
 /training/agent/benchmark/knowledge/
 /training/agent/benchmark/engineering/
 /training/agent/benchmark/runs/
