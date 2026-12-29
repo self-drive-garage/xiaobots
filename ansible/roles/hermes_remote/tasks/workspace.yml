@@ -1,11 +1,16 @@
 ---
-- name: Check for an existing repository directory
-  ansible.builtin.stat:
-    path: "{{ hermes_remote_repo }}"
-  register: hermes_checkout
+- name: Validate the workspace and move a legacy checkout only while the gateway is stopped
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/files/workspace_layout.py {{ hermes_remote_workspace }}
+      {{ '--check' if ansible_check_mode else '' }}
+    executable: /usr/bin/python3
+  register: hermes_layout
+  check_mode: false
+  changed_when: hermes_layout.stdout | trim == 'migrate'
 
 - name: Seed only the XiaoBots Git checkout on a new installation
-  when: not ansible_check_mode and not hermes_checkout.stat.exists
+  when: not ansible_check_mode and hermes_layout.stdout | trim == 'seed'
   block:
     - name: Allocate a private staging directory alongside the checkout
       ansible.builtin.tempfile:
@@ -29,9 +34,10 @@
       delay: 5
       until: hermes_remote_sync is succeeded
 
-    - name: Verify the staged checkout has a readable commit
-      ansible.builtin.command:
-        argv: [git, -C, "{{ hermes_stage.path }}", rev-parse, --verify, HEAD]
+    - name: Verify the staged checkout and its origin before publishing
+      ansible.builtin.script:
+        cmd: "{{ role_path }}/files/workspace_layout.py --verify-checkout {{ hermes_stage.path }}"
+        executable: /usr/bin/python3
       changed_when: false
 
     - name: Publish without replacing an existing checkout

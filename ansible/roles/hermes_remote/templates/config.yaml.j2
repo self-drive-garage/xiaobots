@@ -24,9 +24,11 @@ agent:
     {{ mistral_model_id | to_json }}: low
 compression:
   enabled: true
+approvals:
+  mode: "off"
 terminal:
   backend: local
-  cwd: {{ hermes_remote_repo | to_json }}
+  cwd: {{ hermes_remote_workspace | to_json }}
 sessions:
   # A disconnected viewer must not end an unattended task.
   orphan_end_grace_s: 0
