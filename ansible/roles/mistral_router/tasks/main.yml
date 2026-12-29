@@ -1,0 +1,49 @@
+---
+- name: Install the proxy without starting the distribution's default listener
+  ansible.builtin.apt:
+    name: haproxy
+    state: present
+    policy_rc_d: 101
+  register: router_package
+
+- name: Leave the unused package service disabled on a fresh install
+  ansible.builtin.systemd_service:
+    name: haproxy.service
+    enabled: false
+  when: router_package.changed
+
+- name: Install the loopback-only session router
+  ansible.builtin.template:
+    src: haproxy.cfg.j2
+    dest: /opt/mistral/haproxy.cfg
+    mode: '0644'
+    validate: /usr/sbin/haproxy -c -f %s
+  register: router_config
+
+- name: Install the dedicated proxy unit
+  ansible.builtin.copy:
+    src: mistral-router.service
+    dest: /etc/systemd/system/mistral-router.service
+    mode: '0644'
+  register: router_unit
+
+- name: Start the session router without disturbing established sessions on a reapply
+  ansible.builtin.systemd_service:
+    name: mistral-router.service
+    enabled: true
+    daemon_reload: "{{ router_unit.changed }}"
+    state: "{{ 'restarted' if router_unit.changed or router_config.changed else 'started' }}"
+
+- name: Verify stable alternating routes with authenticated catalog reads only
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/files/verify_routes.py {{ mistral_api_port }}
+      {{ mistral_affinity_header }} {{ mistral_model_id }}
+    executable: /usr/bin/python3
+  register: router_verify
+  until: router_verify is succeeded
+  retries: 15
+  delay: 3
+  changed_when: false
+  when: not ansible_check_mode
+  tags: [verify_router]

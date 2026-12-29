@@ -1,0 +1,116 @@
+---
+- name: Resolve the training interface on each host
+  ansible.builtin.command:
+    argv: [ip, -j, -4, address, show, dev, "{{ mistral_interface }}", scope, global]
+  changed_when: false
+  register: sft_address
+
+- name: Record the address for the two-node launch
+  ansible.builtin.set_fact:
+    sft_ip: "{{ (sft_address.stdout | from_json | first).addr_info[0].local }}"
+    sft_image: "xiaobots/mistral-sft:{{ lookup('file', 'Dockerfile', rstrip=false) | hash('sha256') }}"
+
+- name: Create the run parent
+  ansible.builtin.file:
+    path: "{{ mistral_root }}/runs"
+    state: directory
+    owner: root
+    group: mistral
+    mode: "0750"
+
+- name: Reserve a fresh run on each host
+  ansible.builtin.command:
+    argv: [mkdir, -m, "0750", "{{ sft_run_dir }}"]
+  changed_when: true
+
+- name: Restrict the run to root and the training group
+  ansible.builtin.file:
+    state: directory
+    path: "{{ sft_run_dir }}/{{ item }}"
+    owner: "{{ 'mistral' if item == 'output' else 'root' }}"
+    group: mistral
+    mode: "0750"
+  loop: [".", files, data, output]
+
+- name: Snapshot the recipe, launch script and image build instructions
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ sft_run_dir }}/files/{{ item }}"
+    mode: "0640"
+    group: mistral
+  loop: [Dockerfile, recipe.yaml, check_tokens.py, train.sh]
+
+- name: Save provenance without private example text
+  ansible.builtin.copy:
+    dest: "{{ sft_run_dir }}/release.json"
+    mode: "0600"
+    content: >-
+      {{ dict(model=mistral_model_id, revision=mistral_revision, image=sft_image,
+              dataset=(hostvars['localhost'].sft_release.stdout | from_json).summary) | to_nice_json }}
+
+- name: Stage the checked examples from the controller
+  block:
+    - name: Allocate an owner-only controller directory
+      ansible.builtin.tempfile:
+        state: directory
+      delegate_to: localhost
+      become: false
+      run_once: true
+      register: sft_tmp
+
+    - name: Export just the two message streams
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", -B, "{{ role_path }}/files/release.py", "{{ sft_data }}", "{{ sft_tmp.path }}"]
+      delegate_to: localhost
+      become: false
+      run_once: true
+
+    - name: Install private, read-only inputs
+      ansible.builtin.copy:
+        src: "{{ sft_tmp.path }}/{{ item }}.jsonl"
+        dest: "{{ sft_run_dir }}/data/{{ item }}.jsonl"
+        group: mistral
+        mode: "0640"
+      diff: false
+      loop: [train, validation]
+    - name: Verify the two remote files against the approved release
+      ansible.builtin.stat:
+        path: "{{ sft_run_dir }}/data/{{ item }}.jsonl"
+        checksum_algorithm: sha256
+      register: staged
+      failed_when: staged.stat.checksum != (hostvars['localhost'].sft_release.stdout | from_json).summary.staged_sha256[item]
+      loop: [train, validation]
+  always:
+    - name: Remove the temporary export
+      ansible.builtin.file:
+        path: "{{ sft_tmp.path }}"
+        state: absent
+      when: sft_tmp.path is defined
+      delegate_to: localhost
+      become: false
+      run_once: true
+
+- name: Check for this exact build recipe
+  ansible.builtin.command: "docker image inspect --format {% raw %}{{.Id}}{% endraw %} {{ sft_image }}"
+  register: sft_image_status
+  failed_when: false
+  changed_when: false
+
+- name: Build the pinned trainer without any data in its context
+  ansible.builtin.command:
+    argv: [docker, build, --tag, "{{ sft_image }}", "-"]
+    stdin: "{{ lookup('file', 'Dockerfile') }}"
+  when: sft_image_status.rc != 0
+  async: 10800
+  poll: 20
+  changed_when: true
+
+- name: Check assistant loss masks and reject truncation before pausing inference
+  ansible.builtin.command:
+    argv: [/bin/bash, "{{ sft_run_dir }}/files/train.sh", check, "{{ sft_run_dir }}", "{{ sft_image }}", "{{ mistral_model_dir }}"]
+  changed_when: false
+  register: sft_masks
+
+- name: Report the exact token counts
+  ansible.builtin.debug:
+    msg: "{{ sft_masks.stdout_lines[-2:] }}"

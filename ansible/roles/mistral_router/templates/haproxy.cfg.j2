@@ -1,0 +1,38 @@
+global
+    nbthread 1
+    maxconn 512
+
+defaults
+    mode http
+    timeout connect 3s
+    timeout client 2h
+    timeout server 2h
+    timeout http-request 30s
+    timeout http-keep-alive 60s
+    timeout check 3s
+    option http-server-close
+    # Retry only an unsuccessful connection. Never replay a streamed tool call.
+    retries 1
+    retry-on conn-failure
+    option redispatch
+
+frontend hermes
+    bind 127.0.0.1:{{ mistral_api_port }}
+    http-response set-header X-Mistral-Replica %[srv_name]
+    use_backend sessions if { req.hdr({{ mistral_affinity_header }}) -m found } { req.hdr(authorization) -m found }
+    default_backend unscoped
+
+{% for backend in ['sessions', 'unscoped'] %}
+backend {{ backend }}
+    balance roundrobin
+{% if backend == 'sessions' %}
+    stick-table type binary len 32 size 100k expire 7d
+    stick on req.hdr({{ mistral_affinity_header }}),sha2(256)
+{% endif %}
+    option httpchk GET /health
+    http-check expect status 200
+{% for port in mistral_replica_ports %}
+    server flash-{{ loop.index0 }} 127.0.0.1:{{ port }} check inter 3s fall 2 rise 2
+{% endfor %}
+
+{% endfor %}

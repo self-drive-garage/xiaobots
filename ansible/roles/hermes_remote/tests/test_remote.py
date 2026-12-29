@@ -1,0 +1,181 @@
+"""Check state preservation, workspace seeding, and auth failures without touching live Hermes."""
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import unittest
+
+from jinja2 import Environment, StrictUndefined
+from ruamel.yaml import YAML
+
+
+ROLE = Path(__file__).resolve().parents[1]
+ANSIBLE = ROLE.parents[1]
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROLE / "files" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+configure = load("configure")
+verify = load("verify")
+sync_workspace = load("sync_workspace")
+
+
+def render(name):
+    env = Environment(undefined=StrictUndefined)
+    env.filters["to_json"] = json.dumps
+    return env.from_string((ROLE / "templates" / name).read_text()).render(
+        mistral_model_id="mistralai/NemoChonk-Flash-422B-A24B-Preview", mistral_api_port=8000,
+        mistral_affinity_header="X-Hermes-Affinity",
+        mistral_context_length=65536, hermes_remote_port=9120,
+        hermes_remote_workspace="/srv/hermes/workspace/xiaobots",
+        hermes_remote_repo="/srv/hermes/workspace/xiaobots/xiaobots", ansible_host="gpu.example",
+        hermes_remote_root="/srv/hermes", hermes_remote_home="/srv/hermes/state",
+        ansible_user="tester", ansible_facts={"user_gid": 1000, "env": {"HOME": "/home/tester"}})
+
+
+class StateTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def test_configuration_preserves_existing_state_and_is_idempotent(self):
+        path = self.root / "config.yaml"
+        path.write_text("# keep this\nproviders:\n  other: {base_url: 'https://other.example/v1'}\ncustom: keep\n"
+                        "model: {api_key: stale}\nagent: {max_turns: 8, reasoning_overrides: {old: high}}\n"
+                        "custom_providers: [{name: legacy}]\nfallback_model: [{model: stale}]\n"
+                        "compression: {enabled: false, threshold: 0.8}\n"
+                        "auxiliary: {compression: {enabled: false, provider: old, api_key: stale}}\n")
+        database = self.root / "state.db"
+        database.write_bytes(b"existing session data")
+        patch = render("config.yaml.j2")
+        self.assertTrue(configure.configure(self.root, patch))
+        doc = YAML().load(path)
+        self.assertEqual(list(doc["providers"]), ["mistral-flash"])
+        self.assertEqual(doc["providers"]["mistral-flash"]["session_affinity_header"], "X-Hermes-Affinity")
+        self.assertEqual(doc["agent"]["reasoning_overrides"], {doc["model"]["default"]: "low"})
+        self.assertEqual(doc["agent"]["max_turns"], 8)
+        self.assertNotIn("custom_providers", doc)
+        self.assertNotIn("fallback_model", doc)
+        self.assertNotIn("api_key", doc["model"])
+        self.assertNotIn("api_key", doc["auxiliary"]["compression"])
+        self.assertFalse(doc["auxiliary"]["compression"]["enabled"])
+        self.assertEqual(doc["auxiliary"]["compression"]["model"], doc["model"]["default"])
+        self.assertEqual(doc["custom"], "keep")
+        self.assertEqual(doc["sessions"]["orphan_end_grace_s"], 0)
+        self.assertEqual(doc["compression"], {"enabled": True, "threshold": 0.8})
+        self.assertEqual(doc["webapp"]["host"], "127.0.0.1")
+        self.assertEqual(doc["model"]["base_url"], "http://127.0.0.1:8000/v1")
+        self.assertEqual(doc["terminal"]["cwd"], "/srv/hermes/workspace/xiaobots/xiaobots")
+        self.assertIn("# keep this", path.read_text())
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        before = path.stat().st_mtime_ns
+        self.assertFalse(configure.configure(self.root, patch))
+        self.assertEqual(path.stat().st_mtime_ns, before)
+        self.assertEqual(database.read_bytes(), b"existing session data")
+
+    def test_redirected_configuration_is_refused(self):
+        target = self.root / "elsewhere.yaml"
+        target.write_text("private: untouched\n")
+        (self.root / "config.yaml").symlink_to(target)
+        with self.assertRaises(ValueError):
+            configure.configure(self.root, render("config.yaml.j2"))
+        self.assertEqual(target.read_text(), "private: untouched\n")
+
+    @unittest.skipUnless(shutil.which("rsync"), "rsync is required")
+    def test_seed_excludes_private_files_and_preserves_newer_remote_work(self):
+        source, destination = self.root / "source", self.root / "destination"
+        source.mkdir()
+        destination.mkdir()
+        (source / "AGENTS.md").write_text("instructions")
+        (source / ".git").mkdir()
+        (source / ".git/HEAD").write_text("ref: refs/heads/main")
+        (source / ".env").write_text("secret")
+        (source / "download.pdf.part").write_text("incomplete")
+        (source / "repo.partial").mkdir()
+        (source / "Cargo.lock").write_text("reproducible dependency lock")
+        (source / ".aws").mkdir()
+        (source / ".aws/credentials").write_text("secret")
+        (source / "target").mkdir()
+        (source / "target/large-build").write_text("build")
+        (source / "external").symlink_to(self.root / "outside")
+        (source / "work.py").write_text("local old")
+        (destination / "work.py").write_text("server new")
+        (destination / "result.json").write_text("server result")
+        self.assertTrue(sync_workspace.sync(f"{source}/", f"{destination}/", ROLE / 'files/workspace.exclude'))
+        self.assertEqual((destination / "AGENTS.md").read_text(), "instructions")
+        self.assertTrue((destination / ".git/HEAD").exists())
+        for excluded in [".env", ".aws", "target", "external", "download.pdf.part", "repo.partial"]:
+            self.assertFalse((destination / excluded).exists())
+        self.assertEqual((destination / 'Cargo.lock').read_text(), 'reproducible dependency lock')
+        self.assertEqual((destination / "work.py").read_text(), "server new")
+        self.assertEqual((destination / "result.json").read_text(), "server result")
+
+    def test_service_runs_as_user_without_login_or_model_dependency(self):
+        unit = render("hermes-remote.service.j2")
+        self.assertIn("User=tester\n", unit)
+        self.assertIn("WantedBy=multi-user.target", unit)
+        self.assertIn("Restart=always", unit)
+        self.assertIn("HERMES_DASHBOARD_SESSION_TOKEN=file:", unit)
+        self.assertNotIn("--ssh-session-token", unit)
+        self.assertIn("WorkingDirectory=/srv/hermes/workspace/xiaobots/xiaobots\n", unit)
+        self.assertIn("/srv/hermes/workspace/xiaobots/.venv/bin", unit)
+
+
+class AuthTests(unittest.TestCase):
+    def setUp(self):
+        self.accept_wrong = False
+        self.model_id, self.context = "mistralai/NemoChonk-Flash-422B-A24B-Preview", 65536
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                authorized = self.headers.get("Authorization") == "Bearer correct-token"
+                code = 200 if authorized or owner.accept_wrong else 401
+                self.send_response(code)
+                self.end_headers()
+                body = ({"data": [{"id": owner.model_id, "max_model_len": owner.context}]}
+                        if self.path == "/v1/models" else {"provider": "session-token"})
+                self.wfile.write(json.dumps(body).encode())
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.token = Path(temporary.name) / "token"
+        self.token.write_text("correct-token\n")
+        self.url = f"http://127.0.0.1:{server.server_port}"
+
+    def test_deployment_check_requires_authentication(self):
+        verify.gateway(self.url, self.token)
+        self.accept_wrong = True
+        with self.assertRaises(ValueError):
+            verify.gateway(self.url, self.token)
+
+    def test_model_check_rejects_wrong_model_or_insufficient_context(self):
+        url = self.url + "/v1/models"
+        verify.model(url, self.token, self.model_id, 65536)
+        with self.assertRaises(ValueError):
+            verify.model(url, self.token, "different-model", 65536)
+        with self.assertRaises(ValueError):
+            verify.model(url, self.token, self.model_id, 524288)
+
+
+if __name__ == "__main__":
+    unittest.main()

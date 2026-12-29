@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "repository": "mistralai/NemoChonk-Flash-422B-A24B-Preview",
+  "revision": "5941d164b2d55751022d52304750b9878eafac29",
+  "files": [
+    {
+      "path": "LICENSE.md",
+      "size": 3010,
+      "algorithm": "git-blob-sha1",
+      "digest": "a0e01412ef0def8fae1dc2772b80685783f19c87"
+    },
+    {
+      "path": "README.md",
+      "size": 14471,
+      "algorithm": "git-blob-sha1",
+      "digest": "aee9894b9fa70b754a9333962e5621d16c01af9d"
+    },
+    {
+      "path": "consolidated-00001-of-00013.safetensors",
+      "size": 19994874132,
+      "algorithm": "sha256",
+      "digest": "fa8c9c0a6b449f620124dd01286dab9bac6fa60cfb39b351e529c3bb2686db84"
+    },
+    {
+      "path": "consolidated-00002-of-00013.safetensors",
+      "size": 19999163386,
+      "algorithm": "sha256",
+      "digest": "d572ce4404b6b8f483ff6dbb5086baa975ba455c5c3d396fdc5b30153dd14c03"
+    },
+    {
+      "path": "consolidated-00003-of-00013.safetensors",
+      "size": 19995240146,
+      "algorithm": "sha256",
+      "digest": "55e6dd20913bd090a9ca89611538aab7835b568786b13f6634aebb3223158ffc"
+    },
+    {
+      "path": "consolidated-00004-of-00013.safetensors",
+      "size": 19996607192,
+      "algorithm": "sha256",
+      "digest": "82bb28084b716142204bcea8345834e0f32d2513c264dc0b8463209bf299d4e3"
+    },
+    {
+      "path": "consolidated-00005-of-00013.safetensors",
+      "size": 19999163394,
+      "algorithm": "sha256",
+      "digest": "b060a2def6d09351e86be4cc6f5d825e10496bbb4bf1e7ca4e0235f1c5ac0ff5"
+    },
+    {
+      "path": "consolidated-00006-of-00013.safetensors",
+      "size": 19998591736,
+      "algorithm": "sha256",
+      "digest": "199e3d71231aed76c3dab089927ace85f574696a0fa648f836f8a67e4622a1b8"
+    },
+    {
+      "path": "consolidated-00007-of-00013.safetensors",
+      "size": 19996606784,
+      "algorithm": "sha256",
+      "digest": "1c51b1da42807a8ec62915c210636e09b2a0a392913455f57cc1cf8aee24f060"
+    },
+    {
+      "path": "consolidated-00008-of-00013.safetensors",
+      "size": 19996607224,
+      "algorithm": "sha256",
+      "digest": "2775c751a9aaeea0150cb5a7033ddd75ebddad097caa0c70fc5d2a9e1c61cbbe"
+    },
+    {
+      "path": "consolidated-00009-of-00013.safetensors",
+      "size": 19994619376,
+      "algorithm": "sha256",
+      "digest": "b18aa5d06a24a7df365d9b957cd93660c840e4cdabeddf1eade75278c38fa99e"
+    },
+    {
+      "path": "consolidated-00010-of-00013.safetensors",
+      "size": 19999899902,
+      "algorithm": "sha256",
+      "digest": "48306818eb55eaaa8b45973f49a178cede8ea132bc85f7820865c8240a89bd33"
+    },
+    {
+      "path": "consolidated-00011-of-00013.safetensors",
+      "size": 19996607192,
+      "algorithm": "sha256",
+      "digest": "b4aa6d438a0a2204f9e8879abab0c584c92dbfe43bbcbf3884378539e1e88788"
+    },
+    {
+      "path": "consolidated-00012-of-00013.safetensors",
+      "size": 19997794772,
+      "algorithm": "sha256",
+      "digest": "7d5a8025d713aa7ebeab3a70b39e5c6c8631a15ec3c766af33daf6e4dee620ce"
+    },
+    {
+      "path": "consolidated-00013-of-00013.safetensors",
+      "size": 18300255634,
+      "algorithm": "sha256",
+      "digest": "97b9152b6ad1a3af80d43fbc2bc3923c4afa15f07c0d80a2ba64942b3b213f37"
+    },
+    {
+      "path": "consolidated.safetensors.index.json",
+      "size": 6574724,
+      "algorithm": "git-blob-sha1",
+      "digest": "2bbbac0b05095a6808c20880eec9acadb73ccec9"
+    },
+    {
+      "path": "params.json",
+      "size": 3619,
+      "algorithm": "git-blob-sha1",
+      "digest": "9b8008a20044f71608d5b4090652fcec015d468f"
+    },
+    {
+      "path": "tekken.json",
+      "size": 33528416,
+      "algorithm": "sha256",
+      "digest": "27aeaa4a09f008272de4fb4636d39e11822ac0fe6b6c7431344a191d8f1bb70c"
+    }
+  ],
+  "total_bytes": 258306155110,
+  "weight_file_bytes": 258266030870
+}

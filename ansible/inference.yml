@@ -1,6 +1,15 @@
 ---
-- name: Run one DeepSeek endpoint on all eight GPUs
-  hosts: inference
+- name: Serve Mistral 5 Flash on blackwells1
+  hosts: blackwells1
   become: true
   gather_facts: false
-  roles: [deepseek_nccl, deepseek_inference]
+  any_errors_fatal: true
+  roles:
+    - role: mistral_platform
+      tags: [prepare]
+    - role: mistral_model
+      tags: [prepare]
+    - role: mistral_inference
+      tags: [serve]
+    - role: mistral_router
+      tags: [router]

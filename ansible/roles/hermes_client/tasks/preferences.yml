@@ -1,0 +1,47 @@
+---
+- name: Inspect Desktop's profile preferences
+  ansible.builtin.stat:
+    path: "{{ hermes_desktop_preferences }}"
+    get_checksum: false
+  register: hermes_preferences_file
+  failed_when: hermes_preferences_file.stat.islnk | default(false)
+
+- name: Preserve Desktop's other preferences and last-used profiles
+  ansible.builtin.slurp:
+    src: "{{ hermes_desktop_preferences }}"
+  register: hermes_preferences_read
+  when: hermes_preferences_file.stat.exists
+  no_log: true
+
+- name: Prepare the Desktop preferences directory
+  ansible.builtin.file:
+    path: "{{ hermes_desktop_preferences | dirname }}"
+    state: directory
+  when: not hermes_preferences_file.stat.exists
+
+- name: Set the default connection and profile for new Desktop chats
+  ansible.builtin.copy:
+    dest: "{{ hermes_desktop_preferences }}"
+    mode: "0600"
+    content: "{{ existing | combine({'defaultRoute': route}) | to_nice_json }}\n"
+  vars:
+    existing: "{{ (hermes_preferences_read.content | b64decode | from_json) if hermes_preferences_file.stat.exists else {} }}"
+    route:
+      connectionId: "{{ hermes_remote_connection_id }}"
+      profile: "{{ hermes_remote_profile }}"
+  when: not hermes_preferences_file.stat.exists or existing.defaultRoute | default({}) != route
+  no_log: true
+
+- name: Create a web shortcut to the same profile without embedding credentials
+  ansible.builtin.copy:
+    dest: "{{ hermes_client_app | dirname }}/Hermes Web.webloc"
+    mode: "0600"
+    content: |
+      <?xml version="1.0" encoding="UTF-8"?>
+      <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+      <plist version="1.0">
+      <dict>
+          <key>URL</key>
+          <string>http://127.0.0.1:{{ hermes_remote_local_port }}/?profile={{ hermes_remote_profile }}</string>
+      </dict>
+      </plist>

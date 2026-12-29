@@ -1,0 +1,30 @@
+---
+hermes_remote_root: /srv/hermes
+hermes_remote_home: "{{ hermes_remote_root }}/state"
+hermes_remote_source_dir: "{{ hermes_remote_root }}/hermes-agent"
+hermes_remote_workspace: "{{ hermes_remote_root }}/workspace/xiaobots"
+hermes_remote_repo: "{{ hermes_remote_workspace }}/xiaobots"
+hermes_remote_port: 9120
+hermes_remote_local_port: 19120
+hermes_remote_connection_id: blackwells1-persistent
+hermes_remote_connection_label: blackwells1 (persistent)
+hermes_remote_profile: marine-robotics
+hermes_remote_activate: true
+hermes_remote_packages:
+  - build-essential
+  - ca-certificates
+  - cmake
+  - curl
+  - git
+  - libgl-dev
+  - libx11-dev
+  - ninja-build
+  - pkg-config
+  - poppler-utils
+  - python3
+  - python3-pip
+  - python3-ruamel.yaml
+  - python3-venv
+  - rsync
+hermes_remote_bazelisk_url: https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-linux-amd64
+hermes_remote_bazelisk_checksum: sha256:e1508323f347ad1465a887bc5d2bfb91cffc232d11e8e997b623227c6b32fb76

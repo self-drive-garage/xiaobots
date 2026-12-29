@@ -1,0 +1,33 @@
+---
+- name: Bootstrap or verify the pinned Mac CLI and Desktop
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: true
+  any_errors_fatal: true
+  tasks:
+    - name: Prepare the client before provisioning the gateway
+      ansible.builtin.import_role:
+        name: hermes_client
+        tasks_from: install
+
+- name: Provision the persistent Hermes gateway and project workspace
+  hosts: blackwells1
+  become: false
+  gather_facts: true
+  any_errors_fatal: true
+  roles:
+    - hermes_remote
+
+- name: Connect Hermes Desktop to the persistent gateway
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: true
+  any_errors_fatal: true
+  vars_files:
+    - roles/hermes_remote/defaults/main.yml
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  roles:
+    - hermes_client

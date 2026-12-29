@@ -1,0 +1,114 @@
+# Adapted from NVIDIA NeMo AutoModel 5dafb6a4717bb914b144ed457d7b9a10bdefb1b8
+# examples/vlm_finetune/nemochonk/nemochonk_flash_medpix_packed_lora_gb300.yaml
+# Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+recipe: FinetuneRecipeForVLM
+seed: 1234
+
+step_scheduler:
+  global_batch_size: 16
+  local_batch_size: 1
+  num_epochs: 1
+  ckpt_every_steps: 62
+  val_every_steps: 62
+
+dist_env:
+  backend: nccl
+  timeout_minutes: 30
+rng:
+  _target_: nemo_automodel.components.training.rng.StatefulRNG
+  seed: 1234
+  ranked: true
+
+model:
+  _target_: nemo_automodel.NeMoAutoModelForImageTextToText.from_pretrained
+  pretrained_model_name_or_path: /model
+  dtype: bfloat16
+  build_vision_tower: false
+  backend:
+    _target_: nemo_automodel.components.models.common.BackendConfig
+    attn: sdpa
+    linear: torch
+    rms_norm: torch_fp32
+    gated_delta_product: fla
+    experts: torch
+    dispatcher: torch
+    compile_hc: false
+    compile_norm: false
+
+peft:
+  _target_: nemo_automodel.components._peft.lora.PeftConfig
+  target_modules: ["model.language_model.*_proj", "mtp.*_proj"]
+  dim: 16
+  alpha: 32
+  lora_dtype: float32
+
+checkpoint:
+  enabled: true
+  checkpoint_dir: /output/checkpoints
+  model_save_format: safetensors
+  save_consolidated: false
+  save_optimizer: false
+  load_metadata_with_gloo: true
+
+distributed:
+  strategy: fsdp2
+  dp_size: none
+  tp_size: 1
+  cp_size: 1
+  pp_size: 1
+  ep_size: 16
+  sequence_parallel: false
+  activation_checkpointing: true
+  reshard_after_forward: true
+  moe:
+    reshard_after_forward: true
+    wrap_outer_model: true
+
+loss_fn:
+  _target_: nemo_automodel.components.loss.masked_ce.MaskedCrossEntropy
+  reduction: sum
+  ignore_index: -100
+
+processor:
+  _target_: nemo_automodel.components.models.nemochonk.processing.NemoChonkProcessor.from_pretrained
+  pretrained_model_name_or_path: /model
+  mode: finetuning
+  reasoning_effort: low
+  empty_thinking_block: true
+
+dataset:
+  _target_: check_tokens.load_rows
+  split: train
+validation_dataset:
+  _target_: check_tokens.load_rows
+  split: validation
+
+dataloader:
+  _target_: torchdata.stateful_dataloader.StatefulDataLoader
+  num_workers: 1
+  pin_memory: true
+  drop_last: false
+  shuffle: true
+  collate_fn: &collate
+    _target_: nemo_automodel.components.datasets.vlm.collate_fns.pad_collate_fn
+    # The collator shifts next-token labels, leaving 1,024 positions.
+    max_length: 1025
+validation_dataloader:
+  _target_: torchdata.stateful_dataloader.StatefulDataLoader
+  num_workers: 1
+  pin_memory: true
+  drop_last: false
+  shuffle: false
+  collate_fn: *collate
+
+optimizer:
+  _target_: torch.optim.AdamW
+  lr: 1.0e-4
+  betas: [0.9, 0.95]
+  eps: 1.0e-8
+  weight_decay: 0.0
+lr_scheduler:
+  lr_decay_style: constant
+clip_grad_norm:
+  max_norm: 1.0

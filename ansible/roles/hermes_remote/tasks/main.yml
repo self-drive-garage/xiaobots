@@ -1,0 +1,270 @@
+---
+- name: Require the pinned Ubuntu installation and safe managed paths
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == 'Ubuntu'
+      - ansible_facts.architecture == 'x86_64'
+      - ansible_facts.user_uid | int != 0
+      - ansible_user is match('^[a-z_][a-z0-9_-]*$')
+      - ansible_host is match('^[A-Za-z0-9][A-Za-z0-9.-]*$')
+      - hermes_revision is match('^[0-9a-f]{40}$')
+      - hermes_installer_sha256 is match('^[0-9a-f]{64}$')
+      - hermes_remote_root is match('^/srv/[A-Za-z0-9_-]+$')
+      - hermes_remote_home == hermes_remote_root ~ '/state'
+      - hermes_remote_source_dir == hermes_remote_root ~ '/hermes-agent'
+      - hermes_remote_workspace == hermes_remote_root ~ '/workspace/xiaobots'
+      - 1024 <= hermes_remote_port | int <= 65535
+      - hermes_remote_repo == hermes_remote_workspace ~ '/xiaobots'
+      - 1024 <= mistral_api_port | int <= 65535
+      - mistral_context_length | int > 0
+
+- name: Refuse redirected state, installation or workspace paths
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - "{{ hermes_remote_root }}"
+    - "{{ hermes_remote_home }}"
+    - "{{ hermes_remote_home }}/config.yaml"
+    - "{{ hermes_remote_home }}/.env"
+    - "{{ hermes_remote_home }}/session-token"
+    - "{{ hermes_remote_home }}/profiles"
+    - "{{ hermes_remote_home }}/profiles/marine-robotics"
+    - "{{ hermes_remote_home }}/profiles/marine-robotics/config.yaml"
+    - "{{ hermes_remote_home }}/profiles/marine-robotics/.env"
+    - "{{ hermes_remote_source_dir }}"
+    - "{{ hermes_remote_root }}/workspace"
+    - "{{ hermes_remote_workspace }}"
+    - "{{ hermes_remote_repo }}"
+    - "{{ hermes_remote_repo }}/.git"
+  register: hermes_remote_paths
+  failed_when: hermes_remote_paths.stat.islnk | default(false)
+
+- name: Verify the authenticated model and requested context before changing Hermes
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/files/verify.py model
+      http://127.0.0.1:{{ mistral_api_port }}/v1/models
+      /etc/mistral/api-key {{ mistral_model_id }} {{ mistral_context_length }}
+    executable: /usr/bin/python3
+  become: true
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Install CPU development and document tools without changing inference
+  ansible.builtin.apt:
+    name: "{{ hermes_remote_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  become: true
+
+- name: Prepare private state, tools and project directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_facts.user_gid }}"
+    mode: "0700"
+  loop:
+    - "{{ hermes_remote_root }}"
+    - "{{ hermes_remote_home }}"
+    - "{{ hermes_remote_home }}/profiles"
+    - "{{ hermes_remote_home }}/profiles/marine-robotics"
+    - "{{ hermes_remote_root }}/bin"
+    - "{{ hermes_remote_root }}/workspace"
+    - "{{ hermes_remote_workspace }}"
+  become: true
+
+- name: Inspect Hermes before running the pinned installer
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/files/install_state.py
+      --source {{ hermes_remote_source_dir }}
+      --launcher {{ ansible_facts.env.HOME }}/.local/bin/hermes
+      --revision {{ hermes_revision }} --repo-url {{ hermes_repo_url }}
+    executable: /usr/bin/python3
+  register: hermes_remote_install
+  check_mode: false
+  changed_when: false
+  # script's temporary file needs a writable home, not the as-yet uncreated /srv tree.
+
+- name: Download the checksum-pinned Hermes installer
+  ansible.builtin.get_url:
+    url: "https://raw.githubusercontent.com/samehmohamed88/hermes-agent/{{ hermes_revision }}/scripts/install.sh"
+    dest: "{{ hermes_remote_root }}/install-{{ hermes_revision }}.sh"
+    checksum: "sha256:{{ hermes_installer_sha256 }}"
+    mode: "0700"
+  when:
+    - not ansible_check_mode
+    - not (hermes_remote_install.stdout | trim | from_json).bootstrap_ready
+
+- name: Install the matching CLI and its isolated Python and Node runtimes
+  ansible.builtin.command:
+    argv:
+      - /bin/bash
+      - "{{ hermes_remote_root }}/install-{{ hermes_revision }}.sh"
+      - --non-interactive
+      - --no-gateway-service
+      - --skip-browser
+      - --skip-computer-use
+      - --branch
+      - develop
+      - --commit
+      - "{{ hermes_revision }}"
+      - --dir
+      - "{{ hermes_remote_source_dir }}"
+      - --hermes-home
+      - "{{ hermes_remote_home }}"
+  environment:
+    HERMES_REPO_URL: "{{ hermes_repo_url }}"
+    HERMES_HOME: "{{ hermes_remote_home }}"
+  when: not (hermes_remote_install.stdout | trim | from_json).bootstrap_ready
+  changed_when: true
+
+- name: Verify the installed CLI starts without launching an agent
+  ansible.builtin.command:
+    argv: ["{{ ansible_facts.env.HOME }}/.local/bin/hermes", --version]
+  environment:
+    HERMES_HOME: "{{ hermes_remote_home }}"
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Seed the repository once and preserve remote work
+  ansible.builtin.import_tasks: workspace.yml
+
+- name: Install pinned Bazelisk for the repository's .bazelversion
+  ansible.builtin.get_url:
+    url: "{{ hermes_remote_bazelisk_url }}"
+    dest: "{{ hermes_remote_root }}/bin/bazel"
+    checksum: "{{ hermes_remote_bazelisk_checksum }}"
+    mode: "0700"
+  when: not ansible_check_mode
+
+- name: Stage the project Python requirements
+  ansible.builtin.copy:
+    src: requirements.txt
+    dest: "{{ hermes_remote_root }}/requirements.txt"
+    mode: "0600"
+  when: not ansible_check_mode
+
+- name: Install project Python tools separately from the Hermes runtime
+  ansible.builtin.pip:
+    requirements: "{{ hermes_remote_root }}/requirements.txt"
+    virtualenv: "{{ hermes_remote_workspace }}/.venv"
+    virtualenv_command: /usr/bin/python3 -m venv
+  when: not ansible_check_mode
+
+- name: Read only the server's existing model credential
+  ansible.builtin.slurp:
+    src: /etc/mistral/api-key
+  register: hermes_remote_model_key
+  become: true
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Configure the default and marine robotics profiles with Mistral 5 Flash
+  ansible.builtin.script:
+    cmd: "{{ role_path }}/files/configure.py {{ item }}"
+    executable: /usr/bin/python3
+  environment:
+    HERMES_CONFIG_PATCH: "{{ lookup('template', 'config.yaml.j2') }}"
+  loop:
+    - "{{ hermes_remote_home }}"
+    - "{{ hermes_remote_home }}/profiles/marine-robotics"
+  register: hermes_remote_config
+  changed_when: hermes_remote_config.stdout | trim == 'changed'
+  notify: Restart persistent Hermes
+  when: not ansible_check_mode
+
+- name: Store the model credential without replacing unrelated environment settings
+  ansible.builtin.lineinfile:
+    path: "{{ item }}/.env"
+    regexp: '^XIAOBOTS_MISTRAL_API_KEY='
+    line: "XIAOBOTS_MISTRAL_API_KEY={{ hermes_remote_model_key.content | b64decode | trim }}"
+    create: true
+    mode: "0600"
+  loop:
+    - "{{ hermes_remote_home }}"
+    - "{{ hermes_remote_home }}/profiles/marine-robotics"
+  no_log: true
+  notify: Restart persistent Hermes
+  when: not ansible_check_mode
+
+- name: Build the web app if the installer ran before the profiles enabled it
+  ansible.builtin.command:
+    argv: ["{{ ansible_facts.env.HOME }}/.local/bin/hermes", --profile, default, webapp, --build-only]
+  environment:
+    HERMES_HOME: "{{ hermes_remote_home }}"
+  register: hermes_web_build
+  changed_when: "'Webapp renderer built' in hermes_web_build.stdout"
+  when: not ansible_check_mode
+  notify: Restart persistent Hermes
+
+- name: Create a stable private Desktop deployment token only once
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - >-
+        import os,secrets,sys;
+        fd=os.open(sys.argv[1],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600);
+        os.write(fd,(secrets.token_urlsafe(32)+'\n').encode());os.close(fd)
+      - "{{ hermes_remote_home }}/session-token"
+    creates: "{{ hermes_remote_home }}/session-token"
+  notify: Restart persistent Hermes
+
+- name: Keep the deployment token readable only by the gateway account
+  ansible.builtin.file:
+    path: "{{ hermes_remote_home }}/session-token"
+    mode: "0600"
+  when: not ansible_check_mode
+
+- name: Install a system service running as the login user, independent of login sessions
+  ansible.builtin.template:
+    src: hermes-remote.service.j2
+    dest: /etc/systemd/system/hermes-remote.service
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  register: hermes_service_unit
+  notify: Restart persistent Hermes
+
+- name: Apply pending remote-only service changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable the persistent gateway at boot
+  ansible.builtin.systemd_service:
+    name: hermes-remote.service
+    state: started
+    enabled: true
+  become: true
+  when: not ansible_check_mode
+
+- name: Wait for the remote API
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ hermes_remote_port }}"
+    timeout: 120
+  when: not ansible_check_mode
+
+- name: Verify correct-token access and rejection of missing or incorrect credentials
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/files/verify.py gateway
+      http://127.0.0.1:{{ hermes_remote_port }} {{ hermes_remote_home }}/session-token
+    executable: /usr/bin/python3
+  changed_when: false
+  register: hermes_remote_api_check
+  retries: 12
+  delay: 5
+  until: hermes_remote_api_check is succeeded
+  when: not ansible_check_mode
+
+- name: Read the deployment token for the private Desktop connection entry
+  ansible.builtin.slurp:
+    src: "{{ hermes_remote_home }}/session-token"
+  register: hermes_remote_desktop_token
+  no_log: true
+  when: not ansible_check_mode

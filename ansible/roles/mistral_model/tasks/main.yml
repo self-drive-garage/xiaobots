@@ -1,0 +1,34 @@
+---
+- name: Create the read-only model directory for inference and SFT
+  ansible.builtin.file:
+    path: "{{ mistral_model_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+    follow: false
+
+- name: Install the pinned Mistral Flash manifest and verifier
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ mistral_install_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [download_model.py, manifest.json]
+
+- name: Resume and verify the Mistral Flash checkpoint
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - "{{ mistral_install_dir }}/download_model.py"
+      - --model-dir
+      - "{{ mistral_model_dir }}"
+      - --repository
+      - "{{ mistral_model_id }}"
+      - --revision
+      - "{{ mistral_revision }}"
+  async: 43200
+  poll: 10
+  register: mistral_snapshot
+  changed_when: mistral_snapshot.rc | default(1) == 0 and (mistral_snapshot.stdout | from_json).changed
