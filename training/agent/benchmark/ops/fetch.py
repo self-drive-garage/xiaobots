@@ -10,8 +10,10 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from bench import CONTRACT_COUNT, DEFAULT_RUN, HOSTS, ROOT, run_name
-from code_checks import submission, valid_result
+from bench import CONTRACT_COUNT, DEFAULT_RUN, FINAL_STATES, HOSTS, ROOT, run_name
+from code_checks import protect_blinded, submission, valid_result
+
+RESPONSE_STATES = FINAL_STATES | {"error"}
 
 
 def is_retry(previous, current):
@@ -20,6 +22,7 @@ def is_retry(previous, current):
     prefix = prior.pop("prior_errors", []) + [prior]
     return (
         previous["status"] == "error"
+        and current.get("status") in RESPONSE_STATES
         and history[:len(prefix)] == prefix
         and all(
             row["status"] == "error"
@@ -41,12 +44,16 @@ def install(stage, run):
         if path.is_dir() and str(relative) in HOSTS:
             continue
         item = json.loads(path.read_text())
+        if not isinstance(item, dict):
+            raise ValueError(f"Expected an object in {relative}")
         if len(relative.parts) == 2 and relative.parent.name in HOSTS:
             model = relative.parent.name
             if (
                 not re.fullmatch(r"(engineering-\d{2}|knowledge-v?\d{2,3})\.json", path.name)
                 or item["model"] != HOSTS[model][1]
                 or item["id"] != path.stem
+                or item.get("status") not in RESPONSE_STATES
+                or not re.fullmatch(r"[0-9a-f]{64}", item.get("prompt_sha256", ""))
             ):
                 raise ValueError(f"Invalid response {relative}")
             if dest.exists():
@@ -70,8 +77,9 @@ def install(stage, run):
                 )
             ):
                 raise ValueError(f"Incomplete or invalid executable results in {relative}")
-            if path.name != "reference-code.json":
-                model = path.name[:-len("-code.json")]
+            model = path.name[:-len("-code.json")]
+            protect_blinded(run, model, item)
+            if model != "reference":
                 if item["model"] != HOSTS[model][1]:
                     raise ValueError(f"Wrong model in {relative}")
                 for key, expected in inputs.items():

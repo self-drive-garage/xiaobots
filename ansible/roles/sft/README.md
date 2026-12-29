@@ -49,12 +49,39 @@ zero-based steps starting with -1 in `output/checkpoints/validation.jsonl`.
 The play requires all eight finite losses and 31,666 supervised tokens per pass.
 
 Each node runs a bounded `mistral-sft.service` unit. A service cleanup hook
-releases its own resources. On `blackwells1` the launcher first checks that
-Hermes is idle, records which replicas are running and stops them together.
+releases its own resources. The launcher requires idle Hermes on `blackwells1`. Each host records and stops
+its own active Flash replicas.
 The cleanup hook restarts only those replicas, including on a failed run.
 To cancel, stop that unit on **both** machines. Inspect each node's
 `/srv/mistral/runs/<name>/train.log`. Rank zero on `blackwells1` writes
 `output/checkpoints/epoch_*/model/adapter_model.safetensors` and the metrics.
 Optimizer state is omitted. Each run starts from the pinned base.
-The adapter remains separate for evaluation. Serving the candidate through
-vLLM requires a verified conversion or compatible adapter loader.
+The training image reloads the adapter tensors on CPU, checks the exact final
+step and verifies the validation history. Keep this adapter for reproducibility.
+
+## Compare with the original
+
+After a successful run, use the same checkout and run name. The comparison
+deploy uses the pinned runtime, a working base on each host, and the original
+training image on blackwells1. It requires an additional 241 GiB for a separate
+private native model there. Schedule deployment when the replicas are idle.
+
+```sh
+./run comparison.yml -e sft_run=flash-001
+python3 -B ../training/agent/benchmark/compare.py 'How would you test an odometry timestamp offset?'
+```
+
+The [converter](files/merge_flash.py) checks the base receipt, maps all 289 LoRA
+pairs to 489 native weights and folds each scaled update into the original
+projection in FP32, rounding once to BF16. It reverses the training layout for
+fused projections, preserves packed experts and refuses to replace a completed
+export. The original model and adapter stay read-only. Conversion and serving
+use different precision paths from training, so compare generated answers.
+
+Each host runs the same two four-GPU replicas behind its private router.
+Blackwells0 serves the original ID. Blackwells1 serves
+`xiaobots/flash-sft-<run>` and accepts the original ID for existing Hermes
+sessions. Both aliases on that host use the candidate. The comparison command
+checks both catalogs and runs one identical request on each host, bypassing
+agent history and retrieval. It also accepts a prompt on stdin. Keys stay on
+the servers. Running `./run inference.yml` restores the base on blackwells1.

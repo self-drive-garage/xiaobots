@@ -39,6 +39,20 @@ class ClientTest(unittest.TestCase):
         self.questions = self.root / "knowledge/questions.json"
         self.questions.parent.mkdir()
 
+    def test_comparison_requires_distinct_served_models(self):
+        hosts = bench.comparison_hosts("flash-01")
+        self.assertEqual(list(hosts), ["flash", "flash-sft"])
+        self.assertEqual(hosts["flash-sft"], (8000, "xiaobots/flash-sft-flash-01"))
+        with self.assertRaises(ValueError):
+            bench.comparison_hosts("../wrong")
+        response = Mock(status=200)
+        response.read.return_value = json.dumps({"data": [{"id": model} for _, model in hosts.values()]})
+        with patch.dict(bench.HOSTS, hosts, clear=True), patch("bench.http.client.HTTPConnection") as conn:
+            conn.return_value.getresponse.return_value = response
+            with self.assertRaisesRegex(bench.ServiceError, "tuned alias"):
+                bench.Client("flash", "dummy").catalog()
+            bench.Client("flash-sft", "dummy").catalog()
+
     def test_numeric_order_and_calibration_isolation(self):
         prompts = {f"{n:02}": f"Question {n}" for n in range(167, 0, -1)}
         prompts.update({f"v{n}": "Calibration" for n in (30, 32, 33)})
@@ -114,11 +128,71 @@ class ClientTest(unittest.TestCase):
                 self.assertEqual(client.requests[-1], (False, 8192))
                 self.assertEqual(record["status"], "complete")
 
+    def test_empty_first_turn_closes_browsing_without_adjacent_user_messages(self):
+        client = Mock()
+        client.request.side_effect = [
+            ({"content": ""}, {"generated": 4096, "input": 100, "finish": "length"}),
+            ({"content": "answer"}, {"generated": 1, "input": 120, "finish": "stop"}),
+        ]
+        record = {"rounds": []}
+        review(client, "Review this", {}, 100, record, lambda: None)
+        messages, tools, cap, _ = client.request.call_args.args
+        self.assertEqual([m["role"] for m in messages], ["user"])
+        self.assertTrue(messages[0]["content"].startswith("Review this\n\nFile access is now closed"))
+        self.assertEqual((tools, cap, record["status"]), (None, 8192, "complete"))
+
+    def test_two_errors_interrupt_stalled_request_and_leave_unstarted_tasks_alone(self):
+        self.questions.write_text(json.dumps({f"{i:02}": f"Prompt {i}" for i in range(1, 5)}))
+        work = [("knowledge", f"{i:02}") for i in range(1, 5)]
+        connected = threading.Event()
+        release = threading.Event()
+
+        def stall():
+            conn, _ = listener.accept()
+            with conn:
+                conn.recv(4096)
+                connected.set()
+                release.wait(5)
+
+        with socket.socket() as listener, redirect_stdout(io.StringIO()):
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            worker = threading.Thread(target=stall, daemon=True)
+            worker.start()
+            client = bench.Client("flash", "test")
+            client.port = listener.getsockname()[1]
+            request = client.request
+
+            def fail_others(messages, *args):
+                if messages[0]["content"] == "Prompt 1":
+                    return request(messages, *args)
+                if connected.wait(2):
+                    raise bench.ServiceError("offline")
+                raise TimeoutError()
+
+            start = time.monotonic()
+            try:
+                with patch.object(client, "request", side_effect=fail_others):
+                    self.assertEqual(bench.collect([client], self.root, work, 2, False), 2)
+                self.assertLess(time.monotonic() - start, 3)
+                saved = json.loads((self.root / "knowledge-01.json").read_text())
+                self.assertEqual(saved["status"], "error")
+                self.assertIn("batch cancelled", saved["error"])
+                self.assertFalse((self.root / "knowledge-04.json").exists())
+            finally:
+                release.set()
+                worker.join(1)
+
     def test_stream_reassembles_split_tool_arguments(self):
         parts = [
             {"reasoning": "intermediate"},
             {
                 "tool_calls": [
+                    {
+                        "index": 1,
+                        "id": "def",
+                        "function": {"name": "list_files", "arguments": "{}"},
+                    },
                     {
                         "index": 0,
                         "id": "abc",
@@ -140,7 +214,8 @@ class ClientTest(unittest.TestCase):
                 ("data: " + json.dumps(chunk) + "\n").encode() for chunk in chunks
             ] + [b"data: [DONE]\n"]
             msg, stats = bench.Client("qwen", "example").request([], [], 2048, float("inf"))
-        (call,) = msg["tool_calls"]
+        call, second = msg["tool_calls"]
+        self.assertEqual(second["id"], "def")
         self.assertEqual(call["id"], "abc")
         self.assertEqual(json.loads(call["function"]["arguments"]), {"path": "example"})
         self.assertNotIn("intermediate", str(stats))

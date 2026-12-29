@@ -11,10 +11,14 @@ from bench import DEFAULT_RUN, FINAL_STATES, HOSTS, ROOT, run_name, work_items
 
 
 def progress(folder, suite):
+    if any(path.is_symlink() for path in (folder, folder.parent, folder.parent.parent)):
+        raise ValueError(f"Unsafe run folder {folder}")
     counts = Counter()
     tasks = work_items(suite)
     for kind, key in tasks:
         path = folder / f"{kind}-{key}.json"
+        if path.is_symlink():
+            raise ValueError(f"Unsafe response path {path}")
         if path.is_file():
             row = json.loads(path.read_text())
             if row["id"] != path.stem:

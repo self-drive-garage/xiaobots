@@ -1,0 +1,36 @@
+---
+- name: Serve the original Flash on blackwells0 and a separate trained copy on blackwells1
+  hosts: blackwells
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  vars_files:
+    - roles/sft/defaults/main.yml
+  vars:
+    flash_comparison: true
+  pre_tasks:
+    - name: Require both hosts and an explicit completed run
+      ansible.builtin.assert:
+        that:
+          - not ansible_check_mode
+          - ansible_play_hosts_all | sort == ['blackwells0', 'blackwells1']
+          - sft_run is defined and sft_run is string and sft_run is match('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}\Z')
+    - name: Refuse deployment during training
+      ansible.builtin.command: test ! -e /run/mistral-training.lock
+      changed_when: false
+  tasks:
+    - name: Check both base checkpoints offline
+      ansible.builtin.command:
+        argv: [python3, /opt/mistral/download_model.py, --model-dir, "{{ mistral_model_dir }}", --check-only]
+      changed_when: false
+    - name: Prepare the verified candidate before changing any running services
+      ansible.builtin.include_role:
+        name: sft
+        tasks_from: export
+      when: inventory_hostname == 'blackwells1'
+    - name: Serve identical engines and replica layouts
+      ansible.builtin.include_role:
+        name: mistral_inference
+    - name: Verify both private session routers
+      ansible.builtin.include_role:
+        name: mistral_router

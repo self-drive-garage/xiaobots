@@ -3,12 +3,28 @@ import argparse
 import hashlib
 import json
 import os
+import posixpath
 from pathlib import Path
 
 import data
 
 DIGEST = "6912fc7945b2a33ad5fd2b0c12279f011e92b12352b10921f7903f9b88895530"
 PLATFORM_REVISION = "6fd015408f3b09ccc9fde6a033e59269d1371afae70d0240f58e60c65fd1c7b0"
+
+
+def check_source(ref):
+    """Only canonical public PowerRay paths at the reviewed revision qualify."""
+    source = ref["source"]
+    clean = source.strip().replace("\\", "/")
+    for path in (clean, posixpath.normpath(clean)):
+        parts = [p.casefold() for p in path.split("/") if p not in ("", ".")]
+        if any(pair == ("xiaobots", "platform") for pair in zip(parts, parts[1:])):
+            if not (
+                source.startswith("xiaobots/platform/powerray/")
+                and source == posixpath.normpath(clean)
+                and ref["locator"].startswith(PLATFORM_REVISION + ",")
+            ):
+                raise data.DataError("Unapproved platform source in the release")
 
 
 def load_verified(folder):
@@ -23,13 +39,7 @@ def load_verified(folder):
             # Removing metadata does not remove design details from answers.
             # Only reviewed platform files at the frozen public revision qualify.
             for ref in row.get("sources", []):
-                source = ref["source"]
-                if source.startswith("xiaobots/platform/") and not (
-                    source.startswith("xiaobots/platform/powerray/")
-                    and ".." not in Path(source).parts
-                    and ref["locator"].startswith(PLATFORM_REVISION + ",")
-                ):
-                    raise data.DataError("Unapproved platform source in the release")
+                check_source(ref)
             messages = row["messages"]
             if (row.get("tools") or [m["role"] for m in messages] != ["user", "assistant"]
                     or any(set(m) != {"role", "content"} for m in messages)):
@@ -54,6 +64,8 @@ def export(folder):
 
 def write_export(destination, files):
     """Never overwrite an earlier export or leave half of a failed export."""
+    if destination.is_symlink():
+        raise ValueError("Refusing symlinked export directory")
     created = []
     try:
         for name, text in files.items():
@@ -61,7 +73,7 @@ def write_export(destination, files):
             with path.open("x", encoding="utf-8") as stream:
                 created.append(path)
                 stream.write(text)
-    except OSError:
+    except BaseException:
         for path in created:
             path.unlink(missing_ok=True)
         raise

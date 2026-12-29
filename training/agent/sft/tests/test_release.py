@@ -56,6 +56,21 @@ class ReleaseTest(unittest.TestCase):
                     with self.assertRaisesRegex(data.DataError, "Unapproved platform"):
                         release.export(self.folder)
 
+    def test_platform_aliases_are_rejected_even_with_reviewed_locator(self):
+        ref = {"locator": release.PLATFORM_REVISION + ", line 1"}
+        release.check_source(dict(ref, source="xiaobots/platform/powerray/control/gear_shift.cpp"))
+        for name in ("./xiaobots/platform", "XiaoBots/Platform", "xiaobots//platform",
+                     r"xiaobots\platform", "mirror/xiaobots/platform", "xiaobots/x/../platform",
+                     "xiaobots/platform/powerray/.."):
+            with self.subTest(name=name), self.assertRaisesRegex(data.DataError, "Unapproved platform"):
+                release.check_source(dict(ref, source=name + "/private/file"))
+
+    def test_symlinked_export_refused(self):
+        link = self.folder / "linked"
+        link.symlink_to(self.folder, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "symlinked export"):
+            release.write_export(link, {})
+
     def test_existing_file_is_preserved_and_partial_export_is_removed(self):
         dest = self.folder / "staging"
         dest.mkdir()

@@ -15,6 +15,8 @@ from bench import (
     ENGINEERING_COUNT,
     FINAL_STATES,
     HOSTS,
+    atomic as write,
+    atomic_text,
     knowledge_ids,
     run_name,
     sha,
@@ -32,11 +34,9 @@ NEAR_TRANSFER = {"22", "79", "125"}
 
 
 def read(p):
-    return json.loads(p.read_text())
-
-
-def write(p, data):
-    p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    if p.is_symlink() or p.parent.is_symlink():
+        raise ValueError(f"Unsafe input path: {p}")
+    return json.loads(p.read_text(encoding="utf-8"))
 
 
 def run_directory(name):
@@ -117,7 +117,9 @@ def records(run, ids):
 def packets(run):
     review = run / "review"
     key_file = run / "key.json"
-    review.mkdir(exist_ok=True)
+    if review.is_symlink() or key_file.is_symlink():
+        raise ValueError("Unsafe blinding path")
+    review.mkdir(mode=0o700, exist_ok=True)
     keys = read(key_file) if key_file.exists() else {}
     packets = defaultdict(dict)
     for model, task, question, group, category, rubric, check, row in records(run, knowledge_ids()):
@@ -153,6 +155,8 @@ def scores(run, interim=False):
     ids = knowledge_ids()
     keys = read(run / "key.json")
     grades = {}
+    if (run / "review").is_symlink():
+        raise ValueError("Unsafe review directory")
     for path in (run / "review").glob("grades-*.json"):
         values = read(path)
         if set(values) & set(grades):
@@ -268,7 +272,7 @@ def scores(run, interim=False):
                 },
             }
         summary[m] = out
-    with (run / "scores.csv").open("w", newline="") as f:
+    with atomic_text(run / "scores.csv") as f:
         writer = csv.DictWriter(f, fieldnames=list(data[0]))
         writer.writeheader()
         writer.writerows(data)
@@ -276,6 +280,7 @@ def scores(run, interim=False):
     # Keep the presentation independent of later changes to live answers or rubrics.
     write(run / "score-snapshot.json", {
         "run": run.name, "dataset": release.DIGEST, "summary": summary,
+        "model_ids": {m: HOSTS[m][1] for m in summary},
         "near_transfer": sorted(NEAR_TRANSFER, key=int), "rows": details,
     })
     print(json.dumps(summary, indent=2))

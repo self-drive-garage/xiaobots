@@ -14,10 +14,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from bench import CONTRACT_COUNT, DEFAULT_RUN, HOSTS, ROOT, run_name, sha
+from bench import CONTRACT_COUNT, DEFAULT_RUN, FINAL_STATES, HOSTS, ROOT, atomic_text, run_name, sha
 from code_checks import (
     IMAGE, calibration, candidate, checked_result, configuration, fingerprint, submission,
-    valid_result,
+    protect_blinded, valid_result,
 )
 
 OUTPUT_LIMIT = 8192
@@ -171,9 +171,14 @@ def evaluate(folder, label, contracts, config, source, confirm=()):
             results = prior["results"]
         for key in keys:
             task = f"knowledge-{key}"
-            row = json.loads((folder / label / f"{task}.json").read_text())
+            path = folder / label / f"{task}.json"
+            if path.is_symlink() or path.parent.is_symlink():
+                raise ValueError(f"Unsafe submission path: {path}")
+            row = json.loads(path.read_text())
             if row["id"] != task or row["model"] != HOSTS[label][1]:
                 raise ValueError(f"unexpected result for {task}")
+            if row["status"] not in FINAL_STATES:
+                raise ValueError(f"Unresolved response for {task}")
             inputs[key] = submission(row)
             if confirm:
                 current = checked_result(prior, reference, key, row)
@@ -197,11 +202,10 @@ def evaluate(folder, label, contracts, config, source, confirm=()):
     if config != configuration(folder, contracts, CHECKER):
         raise ValueError("Checker changed during evaluation")
     summary["results"] = results
-    temp = folder / f".{uuid.uuid4().hex}.tmp"
-    with temp.open("x") as stream:
+    protect_blinded(folder, label, summary)
+    with atomic_text(folder / f"{label}-code.json") as stream:
         json.dump(summary, stream, sort_keys=True, indent=2)
         stream.write("\n")
-    temp.replace(folder / f"{label}-code.json")
     return results
 
 
