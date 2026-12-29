@@ -8,9 +8,9 @@ import sys
 from tempfile import NamedTemporaryFile
 
 from bench import CALIBRATION, CONTRACT_COUNT, QUESTION_COUNT
-from paths import REPO, ROOT, SFT
+from paths import CODE, ROOT, SFT
 
-sys.path.insert(0, str(REPO / "ansible/roles/sft/files"))
+sys.path.insert(0, str(CODE.parent / "sft"))
 import release
 
 

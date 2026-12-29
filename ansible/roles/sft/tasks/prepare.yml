@@ -32,13 +32,17 @@
     mode: "0750"
   loop: [".", files, data, output]
 
-- name: Snapshot the recipe, launch script and image build instructions
+- name: Stage the token checker beside its recipe, launch script and Dockerfile
   ansible.builtin.copy:
     src: "{{ item }}"
-    dest: "{{ sft_run_dir }}/files/{{ item }}"
+    dest: "{{ sft_run_dir }}/files/{{ item | basename }}"
     mode: "0640"
     group: mistral
-  loop: [Dockerfile, recipe.yaml, check_tokens.py, train.sh]
+  loop:
+    - Dockerfile
+    - recipe.yaml
+    - "{{ sft_code_dir }}/check_tokens.py"
+    - train.sh
 
 - name: Save provenance without private example text
   ansible.builtin.copy:
@@ -60,7 +64,7 @@
 
     - name: Export just the two message streams
       ansible.builtin.command:
-        argv: ["{{ ansible_playbook_python }}", -B, "{{ role_path }}/files/release.py", "{{ sft_data }}", "{{ sft_tmp.path }}"]
+        argv: ["{{ ansible_playbook_python }}", -B, "{{ sft_code_dir }}/release.py", "{{ sft_data }}", "{{ sft_tmp.path }}"]
       delegate_to: localhost
       become: false
       run_once: true

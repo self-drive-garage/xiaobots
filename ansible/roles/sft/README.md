@@ -5,47 +5,15 @@
 ```
 
 This checks the three split files in `../../sft-data` on the controller.
-The [exporter](files/release.py) pins their combined SHA-256.
+The [exporter](../../../training/agent/sft/release.py) pins their combined SHA-256.
 Use `-e sft_data=/absolute/path` for the same release at another location.
 The generator guide is `../../gen-sft-data.md` relative to the Ansible directory.
 
-### Pinned benchmark release
-
-The [benchmark harness](../../../benchmarks/README.md) calls
-`release.load_verified(folder)` for all three splits with metadata.
-The release helper checks the combined SHA-256 before and after loading.
-From the Ansible directory, verify a private release and print only counts
-and hashes with the following command.
-
-```sh
-python3 -B roles/sft/files/release.py /absolute/folder
-```
-
-An optional second argument names an existing private directory for new
-message-only training and validation files. Test answers and source metadata
-stay out of those files. Keep both directories outside Git.
-
-## Examples
-
-[The format validator](files/data.py) checks split groups, metadata, chat order
-and common secret patterns. The pinned dataset has one plain user question
-and one assistant answer per line. Knowledge rows record `concept`, `task_type`,
-`split_group` and a nonempty `sources` list with source and locator strings.
-The shared validator also handles legacy incidents. The Flash exporter keeps
-only the two messages in each training and validation row.
-
-| Split | Rows | Groups | Use |
-|---|---:|---:|---|
-| Training | 992 | 322 | One pass, 62 updates of 16 examples |
-| Validation | 166 | 65 | Validation loss over 30,393 supervised tokens after the pass |
-| Test | 167 | 68 | Held out on the controller |
-
-The native Tekken processor renders a low-effort empty thinking block and
-supervises the assistant suffix through the end token. The CPU check verifies
-the exact answer, the prompt mask and the shifted next-token labels.
-Inputs use 1,024 positions after shifting. Overlong examples fail the check.
-Ten extra validation slots have no supervised labels so all 16 ranks participate
-without weighting any examples twice.
+See the [SFT code and dataset format](../../../training/agent/sft/README.md)
+for local checks and the [benchmark](../../../training/agent/benchmark/README.md)
+for evaluation. The role stages the Python token checker beside `recipe.yaml`
+in the training container. The dataset validator and exporter run on the
+controller.
 
 ## Start a candidate
 

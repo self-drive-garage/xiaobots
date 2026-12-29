@@ -64,7 +64,7 @@ port 19120 to 9120 with a separate gateway credential. Open
 tunnel. Both remote profiles use automatic context compaction. Start a new remote chat
 after switching models. Existing sessions can retain earlier model selections.
 
-The [benchmark harness](../benchmarks/README.md) uses separate serving ports.
+The [benchmark harness](../training/agent/benchmark/README.md) uses separate serving ports.
 Its Flash client expects port 18101. This deployment uses 8000 for the router
 and 8001 and 8002 for Flash replicas. Avoid running the DeepSeek and Kimi
 benchmark clients against these occupied ports.
