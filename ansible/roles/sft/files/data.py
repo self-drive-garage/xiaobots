@@ -1,14 +1,17 @@
-"""The examples that both models learn from. Standard library only, so the controller can check them.
+"""Validate the shared robotics JSONL format using only the standard library.
 
 A dataset is a folder with train.jsonl, validation.jsonl and test.jsonl. Each line is one example:
 
-    {"incident": "2026-12-27-gear-command", "messages": [...], "tools": [...]}
+    {"concept": "Bayes filtering", "task_type": "derivation", "split_group": "bayes-recursion",
+     "sources": [{"source": "ProbabilisticRobotics.pdf", "locator": "Section 2.4"}], "messages": [...]}
 
-incident   The real event behind the example. Every variant of one incident belongs in one file.
+Knowledge rows describe a concept, task type, split group and sources. Earlier incident rows instead
+use "incident" as the group. Both kinds share one group namespace. Only chat messages and tools are
+passed to the model.
 messages   OpenAI chat messages, including tool calls and their results. An assistant message may carry
            "reasoning_content", and "learn": false when it is only context. The last message is learned.
 tools      The function definitions available in this example, if any.
-notes      Optional and never shown to a model. Keep the eventual diagnosis here, not in the prompt.
+notes      Optional review notes. These are never shown to the model.
 """
 import hashlib
 import json
@@ -17,6 +20,8 @@ import sys
 from pathlib import Path
 
 SPLITS = ("train", "validation", "test")
+TASK_TYPES = {"concept", "derivation", "worked_example", "implementation", "design"}
+KNOWLEDGE_KEYS = {"concept", "task_type", "split_group", "sources"}
 KEYS = {
     "system": {"role", "content"},
     "user": {"role", "content"},
@@ -68,11 +73,34 @@ def check_calls(calls, tools, where):
     return set(ids)
 
 
+def split_group(row):
+    """Use the same identity for grouping and reporting across both formats."""
+    return (row["incident"] if "incident" in row else row["split_group"]).strip().casefold()
+
+
+def check_metadata(row):
+    if "incident" in row:
+        need(not KNOWLEDGE_KEYS.intersection(row), "use either incident or knowledge fields, not both")
+        text(row["incident"], "incident")
+        return
+    for key in ("concept", "task_type", "split_group"):
+        text(row.get(key), key)
+    need(row["task_type"] in TASK_TYPES, f"task_type must be one of {sorted(TASK_TYPES)}")
+    sources = row.get("sources")
+    need(isinstance(sources, list) and sources, "sources must be a non-empty list")
+    for number, source in enumerate(sources, 1):
+        where = f"sources entry {number}"
+        need(isinstance(source, dict) and set(source) == {"source", "locator"},
+             f"{where} must contain source and locator")
+        text(source["source"], f"{where} source")
+        text(source["locator"], f"{where} locator")
+
+
 def check_example(row):
     need(isinstance(row, dict), "each line must be a JSON object")
-    unknown = set(row) - {"incident", "messages", "tools", "notes"}
+    unknown = set(row) - {"incident", "messages", "tools", "notes"} - KNOWLEDGE_KEYS
     need(not unknown, f"unknown keys {sorted(unknown)}")
-    text(row.get("incident"), "incident")
+    check_metadata(row)
     text(row.get("notes", ""), "notes", empty=True)
     tools = row.get("tools", [])
     need(isinstance(tools, list) and all(isinstance(t, dict) and isinstance(t.get("function"), dict) for t in tools),
@@ -118,7 +146,7 @@ def learned(row):
 
 def prompt_key(row):
     """The last prompt without its layout, to spot the same question in two splits."""
-    words = json.dumps(row["messages"][:-1], ensure_ascii=False).lower().split()
+    words = json.dumps(row["messages"][:-1], ensure_ascii=False, sort_keys=True).casefold().split()
     return hashlib.sha256(" ".join(words).encode()).hexdigest()
 
 
@@ -143,9 +171,10 @@ def load(folder):
                 for kind, pattern in SECRETS.items():
                     need(not re.search(pattern, plain), f"looks like it contains {kind}; replace it with <removed>")
                 check_example(row)
-                for key, what in ((row["incident"].strip().lower(), "incident"), (prompt_key(row), "prompt")):
+                for key, what in ((split_group(row), "split group"), (prompt_key(row), "prompt")):
                     first = home.setdefault((what, key), split)
-                    need(first == split, f"the same {what} is already in {first}.jsonl")
+                    label = "incident" if what == "split group" and "incident" in row else what
+                    need(first == split, f"the same {label} is already in {first}.jsonl")
             except DataError as error:
                 problems.append(f"{where}: {error}")
                 continue
@@ -174,11 +203,15 @@ def main(folder):
         splits = load(folder)
     except DataError as error:
         raise SystemExit(str(error)) from None
-    print(json.dumps({
+    summary = {
         "sha256": digest(folder),
         "examples": {split: len(rows) for split, rows in splits.items()},
-        "incidents": {split: len({r["incident"] for r in rows}) for split, rows in splits.items()},
-    }))
+        "split_groups": {split: len({split_group(r) for r in rows}) for split, rows in splits.items()},
+    }
+    if any("incident" in row for rows in splits.values() for row in rows):
+        summary["incidents"] = {s: len({split_group(r) for r in rows if "incident" in r})
+                                for s, rows in splits.items()}
+    print(json.dumps(summary))
 
 
 if __name__ == "__main__":

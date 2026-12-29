@@ -5,6 +5,7 @@
 | [`platform/powerray`](platform/powerray/README.md) | The app for the PowerRay: drive, record, let a policy steer, simulate and replay. |
 | [`robotics/runtime`](robotics/runtime) | Runs a DAG of components, live or on a virtual clock. It knows nothing about a particular robot. |
 | [`robotics/system`](robotics/system) | Programs, connections and files, for the components. |
+| [`benchmarks`](benchmarks/README.md) | Offline checks, evaluation and scoring for the robotics assistant. |
 | [`tools`](tools) | Helpers for working in this repository. |
 | [`ansible`](ansible/README.md) | Deployment of the DeepSeek services and their client. |
 

@@ -72,3 +72,21 @@ Testing/
 # Bazel
 /bazel-*
 user.bazelrc
+
+# Private robotics evaluation and training inputs, outputs and local settings
+/sft-data*/
+/robotics-benchmarks/
+/benchmarks/knowledge/
+/benchmarks/engineering/
+/benchmarks/runs/
+/benchmarks/models/
+/benchmarks/*.json
+/benchmarks/*.jsonl
+/benchmarks/*.csv
+/benchmarks/*.html
+/benchmarks/**/.env*
+/benchmarks/**/*.key
+/benchmarks/**/api-key
+/benchmarks/**/credentials*
+__pycache__/
+.ruff_cache/
