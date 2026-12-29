@@ -10,7 +10,7 @@
       - 1024 <= mistral_replica_ports[1] | int <= 65535
       - mistral_replica_ports | map('int') | unique | length == 2
       - mistral_api_port | int not in mistral_replica_ports | map('int')
-      - 8192 <= mistral_context_length | int <= 65536
+      - 8192 <= mistral_context_length | int <= 1048576
 
 - name: Refuse to activate inference during training
   ansible.builtin.command: test ! -e /run/mistral-training.lock
