@@ -17,10 +17,23 @@ The role verifies both model IDs with authenticated `/v1/models` requests before
 
 Use `./run hermes.yml -e hermes_client_stage_only=true` to provision the CLI, Desktop and login tunnels before the services are ready. Run the full play afterward to authenticate and activate the routes.
 
+## Add the Kimi reviewer
+
+After [starting Kimi](../kimi/README.md), run `./run hermes-kimi.yml` to add `custom:kimi` to the existing default profile. To include a named profile, list the profiles explicitly.
+
+```sh
+./run hermes-kimi.yml -e '{"hermes_kimi_profiles":["default","marine-robotics"]}'
+```
+
+This adds a separate login tunnel from `127.0.0.1:18082` to `blackwells1:8001` over SSH. It checks the authenticated model ID and context limit before merging the Kimi provider and its high reasoning setting. Pass the same `-e kimi_context_length=...` or `-e kimi_api_port=...` used at launch if you changed either. Each selected profile reuses the private DeepSeek credential. DeepSeek can be offline.
+
+Start a new chat in a selected profile and choose **kimi** → **moonshotai/Kimi-K3.1-Pro**. The current default model and auxiliary routes stay unchanged. The model accepts text and tool calls. Stopping Kimi leaves its picker entry and login tunnel available for the next run.
+
 ## Verification
 
 ```sh
 ./run hermes.yml --syntax-check
+./run hermes-kimi.yml --syntax-check
 .venv/bin/python -B -m unittest discover -s roles/hermes_client/tests -v
 ./run hermes.yml --check
 ```

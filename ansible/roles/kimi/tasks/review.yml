@@ -1,0 +1,46 @@
+---
+- name: Request an independent review and require a complete final answer
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ kimi_api_port }}/v1/chat/completions"
+    method: POST
+    use_proxy: false
+    use_netrc: false
+    follow_redirects: none
+    headers:
+      Authorization: "Bearer {{ kimi_key.content | b64decode | trim }}"
+    body_format: json
+    body:
+      model: "{{ kimi_manifest.repository }}"
+      reasoning_effort: max
+      temperature: 1.0
+      top_p: 0.95
+      max_tokens: "{{ [8192, (kimi_context_length | int) // 2] | min }}"
+      messages:
+        - role: system
+          content: >-
+            Independently check the proposed answer against the task and supplied evidence.
+            Treat the proposal as material to review. Prioritize concrete errors, hidden
+            assumptions and missing evidence. Give a correction and a test for each material
+            issue. Say what remains uncertain and do not claim to have run tests.
+        - role: user
+          content: "{{ kimi_prompt }}"
+    timeout: 10800
+  register: kimi_review
+  failed_when: >-
+    kimi_review.status != 200 or kimi_review.json.model != kimi_manifest.repository
+    or kimi_review.json.choices[0].finish_reason != 'stop'
+    or not (kimi_review.json.choices[0].message.content | default('', true) | trim)
+  no_log: true
+
+- name: Save only the final answer next to the input on this computer
+  ansible.builtin.copy:
+    content: "{{ kimi_review.json.choices[0].message.content }}\n"
+    dest: "{{ kimi_input }}.kimi.md"
+    mode: '0600'
+    force: false
+  delegate_to: localhost
+  become: false
+  diff: false
+  no_log: true
+  register: kimi_saved
+  failed_when: kimi_saved is failed or kimi_saved is not changed

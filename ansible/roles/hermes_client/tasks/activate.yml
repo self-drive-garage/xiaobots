@@ -37,36 +37,32 @@
   register: hermes_endpoint
   until: >-
     hermes_endpoint.status | default(-1) == 200 and
-    item.model in (hermes_endpoint.json.data | default([]) | map(attribute='id') | list)
+    item.model in (hermes_endpoint.json.data | default([]) | map(attribute='id') | list) and
+    (item.context_length is not defined or
+     item.context_length | int in (hermes_endpoint.json.data | selectattr('id', 'equalto', item.model)
+       | map(attribute='max_model_len', default=0) | map('int') | list))
   retries: 3
   delay: 3
   no_log: true
 
-- name: Store only the local DeepSeek credential in the shared private environment
+- name: Store the local endpoint credential in each selected private environment
   ansible.builtin.lineinfile:
-    path: "{{ hermes_client_home }}/.env"
+    path: "{{ item }}/.env"
     regexp: '^[ \t]*(?:export[ \t]+)?XIAOBOTS_DEEPSEEK_API_KEY[ \t]*='
     line: "XIAOBOTS_DEEPSEEK_API_KEY={{ hermes_client_private_key.stdout }}"
     create: true
     mode: "0600"
+  loop: "{{ hermes_profile_dirs | default([hermes_client_home]) }}"
   no_log: true
   diff: false
 
-- name: Merge the main, auxiliary and RAG routes preserving unrelated settings
+- name: Merge the requested Hermes routes preserving unrelated settings
   ansible.builtin.command:
     argv:
       - "{{ ansible_playbook_python }}"
       - "{{ role_path }}/files/profile.py"
-      - "{{ hermes_client_home }}/config.yaml"
-    stdin: "{{ lookup('template', 'managed-config.yaml.j2') }}"
+      - "{{ item }}/config.yaml"
+    stdin: "{{ lookup('template', hermes_profile_template | default('managed-config.yaml.j2')) }}"
+  loop: "{{ hermes_profile_dirs | default([hermes_client_home]) }}"
   register: hermes_profile
   changed_when: hermes_profile.stdout == 'changed'
-
-- name: Verify private streaming chat and a grounded retrieval answer over SSH
-  ansible.builtin.command:
-    argv:
-      - "{{ ansible_playbook_python }}"
-      - "{{ role_path }}/files/verify.py"
-      - "{{ hermes_client_model }}"
-      - "{{ hermes_client_home }}"
-  changed_when: false

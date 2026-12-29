@@ -2,9 +2,9 @@
 - name: Require a coordinated launch and explicit training inputs
   ansible.builtin.assert:
     that:
-      - ansible_play_hosts | sort == ['blackwells0', 'blackwells1']
-      - ansible_play_batch | sort == ['blackwells0', 'blackwells1']
-      - ansible_forks | int >= 2
+      - deepseek_sft_mode in ['lora', 'dense', 'streamed']
+      - (ansible_play_hosts | sort == ['blackwells0', 'blackwells1'] and ansible_play_batch | sort == ['blackwells0', 'blackwells1'] and ansible_forks | int >= 2) or (ansible_play_hosts == ['blackwells1'] and ansible_play_batch == ['blackwells1'])
+      - deepseek_sft_mode != 'streamed' or ansible_play_hosts == ['blackwells1']
       - deepseek_sft_dataset | default('') is match('^/')
       - deepseek_sft_run_id | default('') is match('^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$')
       - deepseek_sft_rank | int >= 1 and deepseek_sft_rank | int <= 256
@@ -12,7 +12,7 @@
       - deepseek_sft_learning_rate | float > 0 and deepseek_sft_learning_rate | float < 1
       - deepseek_sft_max_tokens | int >= 16 and deepseek_sft_max_tokens | int <= 8192
       - deepseek_sft_port | int >= 1024 and deepseek_sft_port | int < 65536
-    fail_msg: Supply an absolute controller deepseek_sft_dataset path and a unique deepseek_sft_run_id, targeting both hosts together.
+    fail_msg: Supply an absolute controller dataset and unique run ID; use both hosts or blackwells1 alone (streamed requires blackwells1 alone).
 
 - name: Validate the text dataset before taking inference offline
   ansible.builtin.command:
@@ -35,6 +35,8 @@
       epochs: "{{ deepseek_sft_epochs | int }}"
       learning_rate: "{{ deepseek_sft_learning_rate | float }}"
       max_tokens: "{{ deepseek_sft_max_tokens | int }}"
+      mode: "{{ deepseek_sft_mode }}"
+      expert_learning_rate: "{{ deepseek_sft_expert_learning_rate | float }}"
 
 - name: Check for previous output
   ansible.builtin.stat:
@@ -44,7 +46,7 @@
 - name: Require the same run state on both hosts
   ansible.builtin.assert:
     that:
-      - hostvars.blackwells0.deepseek_sft_existing.stat.exists == hostvars.blackwells1.deepseek_sft_existing.stat.exists
+      - ansible_play_hosts | length == 1 or (hostvars.blackwells0.deepseek_sft_existing.stat.exists == hostvars.blackwells1.deepseek_sft_existing.stat.exists)
       - not deepseek_sft_existing.stat.exists or (deepseek_sft_existing.stat.isdir and not deepseek_sft_existing.stat.islnk)
     fail_msg: A partial run already exists. Inspect it and choose a new run ID.
 
@@ -65,7 +67,7 @@
     - name: Require published training outputs
       ansible.builtin.command:
         argv: [test, -s, "{{ deepseek_sft_output }}/{{ item }}"]
-      loop: [adapter.safetensors, merged/model.safetensors.index.json, merged/model-00043-of-00048.safetensors]
+      loop: [adapter.safetensors, adapter_config.json, merged/model.safetensors.index.json, metrics.json]
       changed_when: false
       when: inventory_hostname == 'blackwells1'
 

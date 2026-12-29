@@ -1,0 +1,22 @@
+---
+# vllm/vllm-openai:v0.36.0, linux/amd64
+kimi_image: vllm/vllm-openai@sha256:c2e25b009b8319d13555ef770547208444d6d5d8ab6eed6ef407871863a32ec1
+kimi_build_files: >-
+  {{ query('ansible.builtin.fileglob', role_path ~ '/files/hyperflare/*.py',
+           role_path ~ '/files/hyperflare/Dockerfile') | sort }}
+kimi_hyperflare_image: "xiaobots/kimi-hyperflare:{{ query('ansible.builtin.file', *kimi_build_files) | join | hash('sha256') }}"
+kimi_head: blackwells1
+kimi_rank: "{{ 0 if inventory_hostname == kimi_head else 1 }}"
+kimi_manifest: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ kimi_weights ~ '.json') | from_json }}"
+kimi_dir: /opt/kimi
+kimi_model_dir: "/srv/kimi/{{ kimi_manifest.revision }}"
+kimi_download_args:
+  - --model-dir
+  - "{{ kimi_model_dir }}"
+  - --repository
+  - "{{ kimi_manifest.repository }}"
+  - --revision
+  - "{{ kimi_manifest.revision }}"
+  - --reserve-gib
+  - "{{ deepseek_reserve_gib }}"
+kimi_verifier: "{{ ['python3', kimi_dir ~ '/download_model.py', '--manifest', kimi_dir ~ '/' ~ kimi_weights ~ '.json'] + kimi_download_args }}"

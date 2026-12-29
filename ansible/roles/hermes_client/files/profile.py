@@ -9,11 +9,13 @@ from ruamel.yaml import YAML
 
 
 def merge(config, patch, path=()):
-    """Only the model catalogs of the two dedicated endpoints are replaced."""
+    """Only the model catalogs of the requested endpoints are replaced."""
     if not isinstance(config, dict) or not isinstance(patch, dict):
         raise ValueError("Expected a YAML mapping for the managed configuration")
     if path and path[0] == "providers" and len(path) == 2:
-        if config.get("base_url", patch["base_url"]).rstrip("/") != patch["base_url"]:
+        # Hermes accepts these aliases and prefers them over base_url.
+        if any(config.get(field) and config[field].rstrip("/") != patch["base_url"]
+               for field in ("api", "url", "base_url")):
             raise ValueError("A managed provider name already belongs to a different endpoint")
         if config.get("key_cmd") or config.get("enabled") is False:
             raise ValueError("A managed provider has a conflicting authentication or enable setting")

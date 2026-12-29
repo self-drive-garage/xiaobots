@@ -1,0 +1,124 @@
+---
+- name: Require one complete pair for every operation
+  ansible.builtin.assert:
+    that:
+      - groups.deepseek_nodes | sort == ['blackwells0', 'blackwells1']
+      - ansible_play_batch | sort == ['blackwells0', 'blackwells1']
+      - groups.inference == [kimi_head]
+      - kimi_action in ['prepare', 'start', 'review', 'stop']
+      - kimi_weights in ['nvfp4', 'mxfp4']
+      - kimi_backend in ['vllm', 'hyperflare']
+    fail_msg: Run kimi.yml without --limit. Select prepare, start, review or stop and nvfp4 or mxfp4.
+
+- name: Require native MXFP4 and no weight offloading for Hyperflare
+  ansible.builtin.assert:
+    that:
+      - kimi_weights == 'mxfp4'
+      - kimi_offload_gib | string == '0'
+      - kimi_context_length | int <= 131072
+      - kimi_hyperflare_image is match('^xiaobots/kimi-hyperflare:[0-9a-f]{64}$')
+    fail_msg: Use Moonshot MXFP4, zero CPU offload and at most 131072 tokens with Hyperflare.
+  when: kimi_backend == 'hyperflare' and kimi_action != 'stop'
+
+- name: Detect a running review before changing any service files
+  ansible.builtin.raw: systemctl is-active kimi-review.service
+  register: kimi_state
+  check_mode: false
+  changed_when: false
+  failed_when: kimi_state.rc not in [0, 3, 4]
+
+- name: Stop both stages and restore any borrowed endpoint
+  ansible.builtin.import_tasks: stop.yml
+  when: kimi_action == 'stop' and not ansible_check_mode
+
+- name: Validate the pinned model and serving settings
+  when: kimi_action != 'stop'
+  block:
+    - name: Check both stages and the requested limits
+      ansible.builtin.assert:
+        that:
+          - kimi_state.stdout | trim in ['active', 'inactive', 'failed', 'unknown']
+          - (kimi_state.rc == 0) == (hostvars[kimi_head].kimi_state.rc == 0)
+          - kimi_manifest.repository in ['moonshotai/Kimi-K3.1-Pro', 'nvidia/Kimi-K3.1-Pro-NVFP4']
+          - kimi_manifest.revision is match('^[0-9a-f]{40}$')
+          - kimi_image is match('^vllm/vllm-openai@sha256:[0-9a-f]{64}$')
+          - 1024 <= kimi_api_port | int <= 65535
+          - kimi_api_port | int not in [deepseek_api_port | int, deepseek_rag_port | int, 29487, 29488]
+          - kimi_session_hours | string is match('^([0-9]|1[0-9]|2[0-4])$')
+          - kimi_session_hours | int > 0 or kimi_action == 'start' or kimi_state.rc == 0
+          - 4096 <= kimi_context_length | int <= 1048576
+          - kimi_offload_gib | string is match('^[0-9]+$')
+          - 0 <= kimi_offload_gib | int <= 80
+        fail_msg: Check Kimi settings. If only one stage is active, run kimi.yml -e kimi_action=stop first.
+
+    - name: Check the review input and output before staging the model
+      when: kimi_action == 'review' and inventory_hostname == kimi_head
+      block:
+        - name: Require an absolute path to the task and DeepSeek answer
+          ansible.builtin.assert:
+            that: kimi_input | default('') is match('^/')
+
+        - name: Read the prompt on the controller
+          ansible.builtin.set_fact:
+            kimi_prompt: "{{ lookup('file', kimi_input) }}"
+          no_log: true
+
+        - name: Check for an existing review
+          ansible.builtin.stat:
+            path: "{{ kimi_input }}.kimi.md"
+            get_checksum: false
+          delegate_to: localhost
+          become: false
+          register: kimi_output
+
+        - name: Require a nonempty prompt and a new output file
+          ansible.builtin.assert:
+            that: kimi_prompt | trim | length > 0 and not kimi_output.stat.exists
+            fail_msg: Provide a nonempty input and move any previous .kimi.md result.
+
+    - name: Look up the current address when skipping provisioning
+      ansible.builtin.setup:
+        gather_subset: ['!all', '!min', network]
+        filter: "ansible_{{ deepseek_interface }}"
+      when: ansible_check_mode or kimi_state.rc == 0
+
+    - name: Resolve each stage's address
+      ansible.builtin.set_fact:
+        deepseek_node_ip: "{{ ansible_facts[deepseek_interface].ipv4.address }}"
+      when: ansible_check_mode or kimi_state.rc == 0
+
+    - name: Refuse to silently change an active review
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+      loop:
+        - {src: engine.sh.j2, dest: "{{ kimi_dir }}/engine.sh"}
+        - {src: kimi-review.service.j2, dest: /etc/systemd/system/kimi-review.service}
+      check_mode: true
+      register: kimi_running_config
+      failed_when: kimi_running_config is failed or kimi_running_config is changed
+      when: kimi_state.rc == 0
+
+    - name: Inspect hardware and space without staging any files
+      ansible.builtin.import_tasks: check.yml
+      when: ansible_check_mode
+
+    - name: Stage both hosts while DeepSeek is still available
+      ansible.builtin.import_tasks: prepare.yml
+      when: not ansible_check_mode and kimi_state.rc != 0
+
+    - name: Reject a training lock or unrelated GPU owners before borrowing either host
+      ansible.builtin.command:
+        argv: [/bin/bash, -s, --, check, "{{ kimi_offload_gib | int }}"]
+        stdin: "{{ lookup('file', 'session.sh') }}"
+      check_mode: false
+      changed_when: false
+      when: kimi_action in ['start', 'review'] and kimi_state.rc != 0
+
+    - name: Start a new review or verify the running review
+      ansible.builtin.import_tasks: start.yml
+      when: not ansible_check_mode and kimi_action in ['start', 'review']
+
+    - name: Return the GPUs after a one-shot review
+      ansible.builtin.import_tasks: stop.yml
+      when: not ansible_check_mode and kimi_action == 'review' and kimi_state.rc != 0

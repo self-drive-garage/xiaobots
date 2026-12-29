@@ -1,0 +1,36 @@
+---
+- name: Check the Kimi tunnel and profile selection
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.system == 'Darwin'
+      - ansible_facts.user_uid | int != 0
+      - hermes_client_server is match('^[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*$')
+      - hermes_client_credential_path is match('^/[A-Za-z0-9_./-]+$')
+      - 1024 <= kimi_api_port | int <= 65535
+      # Hermes Agent rejects local models below 64,000 tokens before sending a request.
+      - 64000 <= kimi_context_length | int <= 131072
+      - hermes_kimi_profiles | type_debug == 'list' and hermes_kimi_profiles | length > 0
+      - hermes_kimi_profiles | reject('match', '^[a-z0-9][a-z0-9_-]{0,63}$') | list | length == 0
+      - hermes_client_home is not link
+      - (hermes_client_home ~ '/profiles') is not link
+
+- name: Resolve only the explicitly selected profiles
+  ansible.builtin.set_fact:
+    hermes_profile_dirs: >-
+      {{ hermes_profile_dirs | default([]) +
+         [hermes_client_home if item == 'default' else hermes_client_home ~ '/profiles/' ~ item] }}
+  loop: "{{ hermes_kimi_profiles | unique }}"
+
+- name: Require existing profiles without redirected configuration or credentials
+  ansible.builtin.assert:
+    that:
+      - item is not link
+      - (item ~ '/config.yaml') is file
+      - (item ~ '/config.yaml') is not link
+      - (item ~ '/.env') is not link
+  loop: "{{ hermes_profile_dirs }}"
+
+- name: Add the Kimi provider without changing the active model
+  ansible.builtin.import_tasks: routes.yml
+  vars:
+    hermes_profile_template: kimi-config.yaml.j2

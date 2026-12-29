@@ -1,0 +1,10 @@
+---
+- name: Run one on-demand Kimi reviewer across both Blackwell hosts
+  hosts: deepseek_nodes
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  strategy: linear
+  vars:
+    kimi_context_length: 32768
+  roles: [kimi]

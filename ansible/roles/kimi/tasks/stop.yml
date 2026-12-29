@@ -1,0 +1,27 @@
+---
+- name: See whether this review borrowed the DeepSeek endpoint
+  ansible.builtin.command: cat /etc/deepseek/training.lock/kimi
+  changed_when: false
+  failed_when: false
+  register: kimi_before
+
+- name: Stop the reviewer on each host
+  ansible.builtin.systemd_service:
+    name: kimi-review.service
+    state: stopped
+  when: kimi_action == 'review' or kimi_state.stdout | trim not in ['inactive', 'unknown']
+
+# A hard reboot can interrupt ExecStopPost and leave a persistent lock.
+- name: Recover a Kimi lease still present after the unit stopped
+  ansible.builtin.command: "/bin/bash {{ kimi_dir }}/session.sh release"
+  args:
+    removes: /etc/deepseek/training.lock/kimi
+  when: kimi_before.rc == 0
+
+- name: Verify DeepSeek has finished reloading
+  ansible.builtin.include_role:
+    name: deepseek_inference
+    tasks_from: verify
+  when:
+    - inventory_hostname == kimi_head
+    - kimi_before.stdout in ['active', 'activating', 'reloading']

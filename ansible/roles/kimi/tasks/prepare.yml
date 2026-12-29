@@ -1,0 +1,70 @@
+---
+- name: Provision the existing Blackwell platform with the vLLM image
+  ansible.builtin.include_role:
+    name: deepseek_platform
+  vars:
+    deepseek_platform_image: "{{ kimi_image }}"
+
+- name: Use the existing endpoint credential on the head only
+  ansible.builtin.include_role:
+    name: deepseek_inference
+    tasks_from: credential
+  when: inventory_hostname == kimi_head
+
+- name: Keep the reviewer separate from the DeepSeek checkpoint and cache
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop: ["{{ kimi_dir }}", /srv/kimi, "{{ kimi_model_dir }}"]
+
+- name: Create a private runtime cache
+  ansible.builtin.file:
+    path: /srv/kimi/cache
+    state: directory
+    owner: deepseek
+    group: deepseek
+    mode: '0750'
+
+- name: Install the shared verifier, 16-rank test, selected manifest and GPU lease
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ kimi_dir }}/{{ item | basename }}"
+    mode: '0644'
+  loop:
+    - "{{ role_path }}/../deepseek_model/files/download_model.py"
+    - "{{ role_path }}/../deepseek_nccl/files/preflight.py"
+    - "{{ kimi_weights }}.json"
+    - session.sh
+
+- name: Check space on both nodes before either starts downloading
+  ansible.builtin.command:
+    argv: "{{ kimi_verifier + ['--metadata-only'] }}"
+  changed_when: false
+
+- name: Prepare the GPU-resident Kimi engine
+  ansible.builtin.import_tasks: build.yml
+  when: kimi_backend == 'hyperflare'
+
+- name: Resume and verify all 96 shards and the tokenizer on each node
+  ansible.builtin.command:
+    argv: "{{ kimi_verifier + ['--workers', deepseek_download_workers | string] }}"
+  async: 86400
+  poll: 20
+  register: kimi_download
+  changed_when: (kimi_download.stdout_lines | default(['{}'], true) | last | from_json).changed | default(false)
+
+- name: Render the local stage with the current rendezvous address
+  ansible.builtin.template:
+    src: engine.sh.j2
+    dest: "{{ kimi_dir }}/engine.sh"
+    mode: '0755'
+    validate: /bin/bash -n %s
+
+- name: Install a time-limited service with no boot target
+  ansible.builtin.template:
+    src: kimi-review.service.j2
+    dest: /etc/systemd/system/kimi-review.service
+    mode: '0644'

@@ -18,6 +18,7 @@
       - ansible_facts.distribution_version == '24.04'
       - ansible_facts.architecture == 'x86_64'
       - deepseek_image is match('^lmsysorg/sglang@sha256:[0-9a-f]{64}$')
+      - deepseek_platform_image | default(deepseek_image) is match('^(lmsysorg/sglang|vllm/vllm-openai)@sha256:[0-9a-f]{64}$')
       - deepseek_model_id == 'deepseek-ai/DeepSeek-V4.1-Flash-1214'
       - deepseek_revision is match('^[0-9a-f]{40}$')
 
@@ -134,14 +135,14 @@
       TORCH_NCCL_ASYNC_ERROR_HANDLING=1
       OMP_NUM_THREADS=4
 
-- name: Check for the pinned SGLang image
-  ansible.builtin.command: "docker image inspect --format {% raw %}{{.Id}}{% endraw %} {{ deepseek_image }}"
+- name: Check for the pinned serving image
+  ansible.builtin.command: "docker image inspect --format {% raw %}{{.Id}}{% endraw %} {{ deepseek_platform_image | default(deepseek_image) }}"
   register: deepseek_image_probe
   failed_when: false
   changed_when: false
 
 - name: Pull the exact linux/amd64 runtime
-  ansible.builtin.command: "docker pull --quiet {{ deepseek_image }}"
+  ansible.builtin.command: "docker pull --quiet {{ deepseek_platform_image | default(deepseek_image) }}"
   when: deepseek_image_probe.rc != 0
   changed_when: true
   retries: 3
