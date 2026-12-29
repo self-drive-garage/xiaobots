@@ -1,15 +1,14 @@
 # Robotics assistant benchmarks
 
-The harness compares first attempts on held-out knowledge questions and isolated source reviews. It uses the same [release verifier](../ansible/roles/sft/files/release.py) and [schema loader](../ansible/roles/sft/files/data.py) as the SFT data checks. The repository contains the evaluation code and synthetic tests. The actual evaluation requires private inputs.
+The harness compares first attempts on held-out knowledge questions and isolated source reviews. It uses the same [release verifier](../sft/release.py) and [schema loader](../sft/data.py) as the SFT data checks. The repository contains the evaluation code and synthetic tests. The actual evaluation requires private inputs.
 
 ## Offline checks
 
 From the repository root, run the following tests with Python 3.9 or newer. They use the standard library and synthetic fixtures. They need no model, private dataset, network or GPU.
 
 ```sh
-python3 -B -m unittest discover -s benchmarks
-python3 -B -m unittest discover -s ansible/roles/sft/tests -p test_data.py
-python3 -B -m unittest discover -s ansible/roles/sft/tests -p test_release.py
+python3 -B -m unittest discover -s training/agent/benchmark
+python3 -B -m unittest discover -s training/agent/sft/tests
 ```
 
 ## Private workspace
@@ -21,9 +20,9 @@ Keep both data directories outside the Git checkout and exclude them from traini
 | `sft-data/` | `XIAOBOTS_SFT_DATA` | The three pinned JSONL splits and the local audit |
 | `robotics-benchmarks/` | `XIAOBOTS_BENCHMARK_DATA` | Private questions, contracts, rubrics, checkers, review fixtures, runs and reports |
 
-On the controller, run `python3 -B benchmarks/prepare.py --check` to verify the approved release, historical prefixes, existing prompt export, group index and knowledge rubrics without writing. The check uses `audit/checks.json` from the dataset and `runs/release.json` from the private benchmark.
+On the controller, run `python3 -B training/agent/benchmark/prepare.py --check` to verify the approved release, historical prefixes, existing prompt export, group index and knowledge rubrics without writing. The check uses `audit/checks.json` from the dataset and `runs/release.json` from the private benchmark.
 
-To rebuild the two exports, run `python3 -B benchmarks/prepare.py` with the approved private `knowledge/contracts.json` in place. Only `knowledge/questions.json` and each case's `engineering/ID/input/` tree go to the serving host. Keep `knowledge/index.json`, reference answers, grade keys and rubrics with the evaluator. Never commit run data, credentials or generated HTML. The [operations guide](ops/README.md) covers collection, isolated executable checks and retrieval.
+To rebuild the two exports, run `python3 -B training/agent/benchmark/prepare.py` with the approved private `knowledge/contracts.json` in place. Only `knowledge/questions.json` and each case's `engineering/ID/input/` tree go to the serving host. Keep `knowledge/index.json`, reference answers, grade keys and rubrics with the evaluator. Never commit run data, credentials or generated HTML. The [operations guide](ops/README.md) covers collection, isolated executable checks and retrieval.
 
 ## Evaluation protocol
 
@@ -37,15 +36,15 @@ To rebuild the two exports, run `python3 -B benchmarks/prepare.py` with the appr
 Use a fresh run name for each trial. Resume only that same trial. The default name is `full`. The frozen historical run is read-only. Run these commands from the checkout after collecting the responses and executable results.
 
 ```sh
-python3 -B benchmarks/grade.py blind --run trial
-python3 -B benchmarks/remaining.py --run trial
+python3 -B training/agent/benchmark/grade.py blind --run trial
+python3 -B training/agent/benchmark/remaining.py --run trial
 ```
 
 Give reviewers only the anonymized packets in `runs/trial/review/`. Keep `key.json`, model directories and timings separate. Each `grades-*.json` file maps anonymous IDs to a five-character binary string and a short explanation, for example `{"example-id": ["11110", "Missing the last criterion"]}`. Passing requires four of five points, every mandatory criterion and a passing executable result where applicable. Incomplete answers count as misses. Resolve infrastructure errors before publishing a score.
 
 ```sh
-python3 -B benchmarks/grade.py summarize --run trial
-python3 -B benchmarks/report.py --run trial
+python3 -B training/agent/benchmark/grade.py summarize --run trial
+python3 -B training/agent/benchmark/report.py --run trial
 ```
 
 Use `interim` in place of `summarize` to include only fully collected models while others are pending. Final scoring requires all configured models. The private run directory receives `scores.csv`, `summary.json` and `results.html`. The HTML embeds questions, answers and scoring criteria. The group percentage averages pass rates within groups, giving each group equal weight. Timings include queueing and generation. Throughput depends on the tokenizer, serving engine and concurrency.

@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import prepare
-from paths import REPO, private_root
+from paths import CODE, REPO, private_root
 
 
 def row(label):
@@ -72,6 +72,12 @@ class PrepareTest(unittest.TestCase):
             prepare.build(self.splits, self.contracts)
         with self.assertRaises(ValueError):
             prepare.build(self.splits, {})
+
+    def test_sibling_code_and_private_workspace(self):
+        self.assertEqual(CODE, REPO / "training/agent/benchmark")
+        self.assertEqual(Path(prepare.release.__file__).resolve(), CODE.parent / "sft/release.py")
+        with patch.dict("os.environ", TEST_ROOT=""):
+            self.assertEqual(private_root("TEST_ROOT", "sft-data"), REPO.parent / "sft-data")
 
     def test_private_root_cannot_be_inside_checkout(self):
         env = patch.dict("os.environ", TEST_ROOT=str(REPO / "tmp"))

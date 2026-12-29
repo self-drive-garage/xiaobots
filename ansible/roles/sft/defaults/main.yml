@@ -1,4 +1,5 @@
 ---
+sft_code_dir: "{{ playbook_dir | dirname }}/training/agent/sft"
 sft_data: "{{ playbook_dir | dirname | dirname }}/sft-data"
 sft_run_dir: "{{ mistral_root }}/runs/{{ sft_run }}"
 sft_master_port: 29487

@@ -1,6 +1,6 @@
 # Benchmark operations
 
-Run these commands from `benchmarks/`. Keep hostnames, key files, SSH aliases, prompts, checkers, rubrics, model files and outputs outside the repository. The [path settings](../paths.py) accept `XIAOBOTS_BENCHMARK_DATA` and `XIAOBOTS_SFT_DATA`. The defaults are `robotics-benchmarks/` and `sft-data/` beside the checkout.
+Run these commands from `training/agent/benchmark/`. Keep hostnames, key files, SSH aliases, prompts, checkers, rubrics, model files and outputs outside the repository. The [path settings](../paths.py) accept `XIAOBOTS_BENCHMARK_DATA` and `XIAOBOTS_SFT_DATA`. The defaults are `robotics-benchmarks/` and `sft-data/` beside the checkout.
 
 ## Collect answers
 

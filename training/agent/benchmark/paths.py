@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 CODE = Path(__file__).resolve().parent
-REPO = CODE.parent
+REPO = CODE.parents[2]  # <checkout>/training/agent/benchmark
 
 
 def private_root(variable, sibling):

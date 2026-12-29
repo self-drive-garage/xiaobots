@@ -7,8 +7,8 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-ROLE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROLE / "files"))
+SFT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SFT))
 import data
 
 
@@ -25,7 +25,7 @@ def knowledge(question="How do I represent belief?", **more):
 
 class DataTest(unittest.TestCase):
     def setUp(self):
-        self.tool_example = json.loads((ROLE / "examples/train.jsonl").read_text().splitlines()[1])
+        self.tool_example = json.loads((SFT / "examples/train.jsonl").read_text().splitlines()[1])
 
     def folder(self, **splits):
         directory = tempfile.TemporaryDirectory()
@@ -41,7 +41,7 @@ class DataTest(unittest.TestCase):
             data.load(self.folder(**splits))
 
     def test_the_published_examples_pass(self):
-        splits = data.load(ROLE / "examples")
+        splits = data.load(SFT / "examples")
         self.assertEqual({s: len(r) for s, r in splits.items()}, {"train": 4, "validation": 2, "test": 2})
         self.assertTrue(any("tools" in row for row in splits["train"]))
 
