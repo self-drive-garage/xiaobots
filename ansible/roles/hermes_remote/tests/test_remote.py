@@ -56,7 +56,7 @@ class StateTests(unittest.TestCase):
         path.write_text("# keep this\nproviders:\n  other: {base_url: 'https://other.example/v1'}\ncustom: keep\n"
                         "model: {api_key: stale}\nagent: {max_turns: 8, reasoning_overrides: {old: high}}\n"
                         "custom_providers: [{name: legacy}]\nfallback_model: [{model: stale}]\n"
-                        "compression: {enabled: false, prepare_ahead: true, threshold: 0.8}\n"
+                        "compression: {enabled: false, prepare_ahead: true, threshold: 0.50}\n"
                         "approvals: {mode: manual, timeout: 120}\n"
                         "auxiliary: {compression: {enabled: false, provider: old, api_key: stale}}\n")
         database = self.root / "state.db"
