@@ -36,7 +36,9 @@ run=$2
 image=$3
 model=$4
 worker=$(id -u mistral):$(id -g mistral)
+# NeMo calls getpass.getuser() even when the host UID has no container passwd entry.
 args=(--rm --pull=never --init --user "$worker" --security-opt=no-new-privileges
+      -e LOGNAME=mistral -e USER=mistral
       -e HOME=/tmp -e PYTHONPATH=/sft:/opt/Automodel -e HF_HUB_OFFLINE=1 -e HF_DATASETS_OFFLINE=1
       -e HF_HUB_DISABLE_TELEMETRY=1 -e PYTHONDONTWRITEBYTECODE=1 -e WANDB_MODE=disabled
       -v "$model:/model:ro" -v "$run/data:/data:ro" -v "$run/files:/sft:ro"
