@@ -1,27 +1,52 @@
 ---
-- name: Create the folders for the trainer and its runs
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: directory
-    owner: root
-    group: deepseek
-    mode: "0750"
-  loop: ["{{ sft_dir }}", "{{ sft_root }}"]
+- name: Prepare immutable inputs and validate the training environment
+  ansible.builtin.import_tasks: prepare.yml
 
-- name: Install the trainer, its tests and the example data
-  ansible.builtin.copy:
-    src: "{{ role_path }}/{{ item }}/"
-    dest: "{{ sft_dir }}/{{ item }}/"
-    owner: root
-    group: deepseek
-    mode: "0640"
-    directory_mode: "0750"
-  loop: [files, tests, examples]
+- name: Launch both halves in parallel with automatic local cleanup
+  ansible.builtin.command:
+    argv:
+      - systemd-run
+      - --unit=mistral-sft
+      - --wait
+      - --collect
+      - --property=RuntimeMaxSec=23h
+      - --property=TimeoutStopSec=180
+      - "--property=ExecStopPost=/bin/bash {{ sft_run_dir }}/files/train.sh release"
+      - /bin/bash
+      - "{{ sft_run_dir }}/files/train.sh"
+      - train
+      - "{{ sft_run_dir }}"
+      - "{{ sft_image }}"
+      - "{{ mistral_model_dir }}"
+      - "{{ 0 if inventory_hostname == 'blackwells1' else 1 }}"
+      - "{{ hostvars['blackwells1'].sft_ip }}"
+      - "{{ sft_master_port }}"
+  async: 86400
+  poll: 0
+  register: sft_job
 
-- name: Install the model downloader next to it
-  ansible.builtin.copy:
-    src: "{{ role_path }}/../deepseek_model/files/download_model.py"
-    dest: "{{ sft_dir }}/files/download_model.py"
-    owner: root
-    group: deepseek
-    mode: "0640"
+- name: Wait for both training processes
+  ansible.builtin.async_status:
+    jid: "{{ sft_job.ansible_job_id }}"
+  register: sft_status
+  until: sft_status.finished
+  retries: 2880
+  delay: 30
+
+- name: Verify that rank zero published a nonempty adapter and validation metrics
+  ansible.builtin.command:
+    argv: [python3, "-", "{{ sft_run_dir }}/output/checkpoints"]
+    stdin: |
+      import json, math, pathlib, sys
+      root = pathlib.Path(sys.argv[1])
+      files = list(root.glob("epoch_*/model/adapter_model.safetensors"))
+      if len(files) != 1 or files[0].stat().st_size < 1024:
+          sys.exit("Missing or ambiguous LoRA output")
+      metrics = json.loads((root / "validation.jsonl").read_text().splitlines()[-1])
+      if not math.isfinite(float(metrics["val_loss"])):
+          sys.exit("Invalid validation loss")
+      if metrics["num_label_tokens"] != 30393:
+          sys.exit("Unexpected number of supervised validation tokens")
+      print(files[0])
+  when: inventory_hostname == 'blackwells1'
+  changed_when: false

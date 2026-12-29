@@ -1,0 +1,23 @@
+[Unit]
+Description=Mistral 5 Flash replica %i
+Requires=docker.service
+After=docker.service network-online.target
+ConditionPathExists=!/run/mistral-training.lock
+StartLimitIntervalSec=3600
+StartLimitBurst=3
+
+[Service]
+# Launcher {{ mistral_launcher.checksum }}
+# Runtime inputs {{ mistral_runtime_inputs.results | map(attribute='stat.mtime') | join(' ') }}
+Type=simple
+RuntimeDirectory=mistral-inference-%i
+ExecStart=/opt/mistral/serve.sh %i
+ExecStop=-/usr/bin/xargs -r -a /run/mistral-inference-%i/id /usr/bin/docker stop -t 90
+TimeoutStopSec=120
+Restart=on-failure
+RestartPreventExitStatus=78
+RestartSec=30
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,95 @@
+---
+- name: Require a non-root Mac login and pinned Hermes sources
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.system == 'Darwin'
+      - ansible_facts.user_uid | int != 0
+      - hermes_revision is match('^[0-9a-f]{40}$')
+      - hermes_installer_sha256 is match('^[0-9a-f]{64}$')
+
+- name: Check for existing Hermes state
+  ansible.builtin.stat:
+    path: "{{ hermes_client_home }}"
+  register: hermes_local_home
+  failed_when: hermes_local_home.stat.islnk | default(false)
+
+- name: Bootstrap only a fresh Mac
+  when: not hermes_local_home.stat.exists
+  block:
+    - name: Refuse to shadow a Hermes command on PATH
+      ansible.builtin.shell: "! command -v hermes"
+      check_mode: false
+      changed_when: false
+
+    - name: Refuse to overwrite an existing launcher or Desktop installation
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        get_checksum: false
+      loop:
+        - "{{ ansible_facts.env.HOME }}/.local/bin/hermes"
+        - "{{ hermes_client_app }}"
+        - /Applications/Hermes.app
+      register: hermes_local_conflict
+      failed_when: hermes_local_conflict.stat.exists
+
+    - name: Create a private Hermes home
+      ansible.builtin.file:
+        path: "{{ hermes_client_home }}"
+        state: directory
+        mode: "0700"
+
+    - name: Fetch the checksum-pinned installer
+      ansible.builtin.get_url:
+        url: "https://raw.githubusercontent.com/samehmohamed88/hermes-agent/{{ hermes_revision }}/scripts/install.sh"
+        dest: "{{ hermes_client_home }}/install-{{ hermes_revision }}.sh"
+        checksum: "sha256:{{ hermes_installer_sha256 }}"
+        mode: "0700"
+      when: not ansible_check_mode
+
+    - name: Install the CLI and build Desktop from the shared commit
+      ansible.builtin.command:
+        argv:
+          - /bin/bash
+          - "{{ hermes_client_home }}/install-{{ hermes_revision }}.sh"
+          - --non-interactive
+          - --branch
+          - develop
+          - --commit
+          - "{{ hermes_revision }}"
+          - --include-desktop
+          - --dir
+          - "{{ hermes_client_source_dir }}"
+          - --hermes-home
+          - "{{ hermes_client_home }}"
+      environment:
+        HERMES_REPO_URL: "{{ hermes_repo_url }}"
+        HERMES_HOME: "{{ hermes_client_home }}"
+      when: not ansible_check_mode
+      changed_when: true
+
+    - name: Ensure the user's Applications directory exists
+      ansible.builtin.file:
+        path: "{{ hermes_client_app | dirname }}"
+        state: directory
+
+    - name: Publish the packaged Desktop app if the installer only built it
+      ansible.builtin.command:
+        argv: [/usr/bin/ditto, "{{ hermes_client_build }}", "{{ hermes_client_app }}"]
+        creates: "{{ hermes_client_app }}"
+
+- name: Verify the installed client without launching Hermes
+  when: hermes_local_home.stat.exists or not ansible_check_mode
+  block:
+    - name: Inspect the installed CLI checkout
+      ansible.builtin.command:
+        argv: [git, -C, "{{ hermes_client_source_dir }}", rev-parse, HEAD]
+      register: hermes_local_revision
+      check_mode: false
+      changed_when: false
+
+    - name: Require the Mac CLI and Desktop bundle to match the gateway pin
+      ansible.builtin.assert:
+        that:
+          - hermes_local_revision.stdout == hermes_revision
+          - (lookup('ansible.builtin.file', hermes_client_app ~ '/Contents/Resources/install-stamp.json') | from_json).commit == hermes_revision
+        fail_msg: The existing Hermes installation must match the shared pin before provisioning.

@@ -1,0 +1,27 @@
+[Unit]
+Description=Persistent Hermes gateway and API
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User={{ ansible_user }}
+Group={{ ansible_facts.user_gid }}
+WorkingDirectory={{ hermes_remote_repo }}
+Environment="HOME={{ ansible_facts.env.HOME }}"
+Environment="HERMES_HOME={{ hermes_remote_home }}"
+Environment="HERMES_DASHBOARD_SESSION_TOKEN=file:{{ hermes_remote_home }}/session-token"
+Environment="PATH={{ hermes_remote_workspace }}/.venv/bin:{{ hermes_remote_root }}/bin:{{ ansible_facts.env.HOME }}/.local/bin:/usr/local/bin:/usr/bin:/bin"
+ExecStart={{ ansible_facts.env.HOME }}/.local/bin/hermes --profile default gateway run --quiet
+Restart=always
+RestartSec=10
+RestartPreventExitStatus=78
+TimeoutStopSec=180
+KillMode=control-group
+UMask=0077
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,41 @@
+model:
+  default: {{ mistral_model_id | to_json }}
+  provider: custom:mistral-flash
+  base_url: http://127.0.0.1:{{ mistral_api_port }}/v1
+  api_mode: chat_completions
+  context_length: {{ mistral_context_length | int }}
+  key_env: XIAOBOTS_MISTRAL_API_KEY
+providers:
+  mistral-flash:
+    session_affinity_header: {{ mistral_affinity_header | to_json }}
+    base_url: http://127.0.0.1:{{ mistral_api_port }}/v1
+    api_mode: chat_completions
+    key_env: XIAOBOTS_MISTRAL_API_KEY
+    default_model: {{ mistral_model_id | to_json }}
+    models:
+      {{ mistral_model_id | to_json }}:
+        context_length: {{ mistral_context_length | int }}
+        supports_tools: true
+        supports_vision: false
+        supports_reasoning: true
+        reasoning_efforts: [low, high, max]
+agent:
+  reasoning_overrides:
+    {{ mistral_model_id | to_json }}: low
+compression:
+  enabled: true
+terminal:
+  backend: local
+  cwd: {{ hermes_remote_repo | to_json }}
+sessions:
+  # A disconnected viewer must not end an unattended task.
+  orphan_end_grace_s: 0
+gateway:
+  multiplex_profiles: true
+webapp:
+  enabled: true
+  host: 127.0.0.1
+  port: {{ hermes_remote_port | int }}
+  # A non-loopback declared URL engages token auth even on the loopback listener.
+  # This does not open a network listener; clients use the SSH forward instead.
+  public_url: http://{{ ansible_host }}:{{ hermes_remote_port }}

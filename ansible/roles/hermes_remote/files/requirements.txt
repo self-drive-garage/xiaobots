@@ -1,0 +1,5 @@
+# Separate from Hermes' managed Python runtime.
+numpy==2.3.3
+pypdf==6.0.0
+pytest==8.4.2
+requests==2.32.5

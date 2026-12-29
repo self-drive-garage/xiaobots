@@ -1,15 +1,42 @@
 ---
-- name: Install the trainer, and train a model when a run is named
-  hosts: inference  # This play can stop and restore the endpoint of this node. It never touches the other node.
-  become: true
+- name: Validate the complete dataset and export only its train and validation messages
+  hosts: localhost
   gather_facts: false
+  any_errors_fatal: true
+  vars_files:
+    - roles/sft/defaults/main.yml
   tasks:
-    - name: Install the trainer
-      ansible.builtin.import_role:
-        name: sft
+    - name: Check release identity, group boundaries, example shape and metadata
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", -B, "{{ playbook_dir }}/roles/sft/files/release.py", "{{ sft_data }}"]
+      register: sft_release
+      changed_when: false
+      check_mode: false
 
-    - name: Prepare, train and score one candidate
-      ansible.builtin.include_role:
-        name: sft
-        tasks_from: train
-      when: sft_data is defined or sft_run is defined
+    - name: Report only counts and fingerprints
+      ansible.builtin.debug:
+        msg: "{{ (sft_release.stdout | from_json).summary }}"
+
+- name: Run supervised fine-tuning only when a new run name is supplied
+  hosts: blackwells
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  pre_tasks:
+    - name: Finish after local validation by default
+      ansible.builtin.meta: end_play
+      when: sft_run is not defined
+
+    - name: Require the complete two-node inventory and successful local validation
+      ansible.builtin.assert:
+        that:
+          - not ansible_check_mode
+          - ansible_play_hosts_all | sort == ['blackwells0', 'blackwells1']
+          - hostvars['localhost'].sft_release is defined
+          - sft_model is not defined
+          - sft_run is string and sft_run is match('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}\Z')
+        fail_msg: This play trains Mistral only. Omit legacy sft_model, --limit and --check and use a new alphanumeric run name.
+  roles:
+    - mistral_platform
+    - mistral_model
+    - sft

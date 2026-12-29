@@ -1,0 +1,53 @@
+---
+- name: Check for an existing repository directory
+  ansible.builtin.stat:
+    path: "{{ hermes_remote_repo }}"
+  register: hermes_checkout
+
+- name: Seed only the XiaoBots Git checkout on a new installation
+  when: not ansible_check_mode and not hermes_checkout.stat.exists
+  block:
+    - name: Allocate a private staging directory alongside the checkout
+      ansible.builtin.tempfile:
+        state: directory
+        path: "{{ hermes_remote_workspace }}"
+        prefix: .seed-
+      register: hermes_stage
+
+    - name: Copy the checkout including Git history and uncommitted sources
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - "{{ role_path }}/files/sync_workspace.py"
+          - "{{ playbook_dir | dirname }}/"
+          - "{{ hostvars[inventory_hostname].ansible_user }}@{{ hostvars[inventory_hostname].ansible_host }}:{{ hermes_stage.path }}/"
+          - "{{ role_path }}/files/workspace.exclude"
+      delegate_to: localhost
+      register: hermes_remote_sync
+      changed_when: hermes_remote_sync.stdout | trim == 'changed'
+      retries: 3
+      delay: 5
+      until: hermes_remote_sync is succeeded
+
+    - name: Verify the staged checkout has a readable commit
+      ansible.builtin.command:
+        argv: [git, -C, "{{ hermes_stage.path }}", rev-parse, --verify, HEAD]
+      changed_when: false
+
+    - name: Publish without replacing an existing checkout
+      ansible.builtin.command:
+        argv: [/usr/bin/mv, --no-clobber, --no-target-directory, "{{ hermes_stage.path }}", "{{ hermes_remote_repo }}"]
+  always:
+    - name: Remove only the temporary seed directory if it still exists
+      ansible.builtin.file:
+        path: "{{ hermes_stage.path }}"
+        state: absent
+      when: hermes_stage.path is defined
+
+- name: Require the nested repository before starting Hermes
+  ansible.builtin.command:
+    argv: [git, -C, "{{ hermes_remote_repo }}", rev-parse, --show-toplevel]
+  register: hermes_repo_root
+  changed_when: false
+  failed_when: hermes_repo_root.rc != 0 or hermes_repo_root.stdout != hermes_remote_repo
+  when: not ansible_check_mode

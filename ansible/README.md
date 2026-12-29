@@ -1,77 +1,104 @@
-# DeepSeek on the two Blackwell hosts
+# Mistral 5 Flash on the Blackwells
 
-From this directory on an Apple Silicon Mac, run the following as the logged-in user.
+Run commands here on the Mac. `./run` sets up the pinned Ansible controller.
+The normal deployment touches `blackwells1` and the Mac. Only an explicit
+[training run](roles/sft/README.md) uses `blackwells0`.
 
 ```sh
 ./run deploy.yml
 ```
 
-The wrapper bootstraps an isolated Python 3.13 controller and pinned Ansible dependencies. The inventory assumes two Ubuntu 24.04 x86-64 machines, eight RTX PRO 6000 Blackwell Server Edition GPUs each, working DNS, a trusted SSH host key, authorized key login and passwordless sudo for the inventory account. The two hosts need routing to one another on the selected interface for the 16-GPU preflight, including the rendezvous port 29487 and ephemeral ports. No public inference listener is needed. Use an active macOS login session for the SSH LaunchAgents. A fresh native build may require Apple's Command Line Tools.
+The inventory expects trusted SSH host keys, key login and passwordless sudo on
+Ubuntu 24.04 x86-64 with eight 96 GB RTX PRO 6000 Blackwell cards per server.
+The platform role provisions the driver, Docker and the container runtime if
+missing. Docker must discover the eight GPU devices through
+[NVIDIA CDI](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/cdi-support.html).
+The working server uses Docker 29.1.3 and NVIDIA Container Toolkit 1.20.3.
+A required driver reboot is opt-in with `-e mistral_allow_reboot=true`.
+Use an active Mac login. Ansible can install the pinned Hermes CLI and Desktop
+on a fresh Mac. It checks the revision of an existing installation before proceeding.
 
-The platform role provisions Python and system packages, the NVIDIA driver and toolkit when needed, Docker, an unprivileged service account and a digest-pinned SGLang image. A required driver reboot is opt-in with `-e deepseek_allow_reboot=true`. The deployment leaves BIOS, IOMMU, disk formatting and unrelated workloads alone.
-
-## Layout
-
-| Component | Location | Purpose |
-|---|---|---|
-| Base checkpoint | Both nodes, `/srv/deepseek/model` | [DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/1589ebaad349c28fa53ee02584ff0b48c1728522) with original weights |
-| Inference | `blackwells1`, loopback port 8000 | One SGLang instance with TP8 and EP8 and a 131,072-token context |
-| Retrieval | `blackwells1`, loopback port 18083 | CPU SQLite FTS5 retrieval and a streaming OpenAI chat endpoint |
-| Training | `blackwells1`, while the endpoint is paused | Adapters for DeepSeek, or for Qwen4-35B-A3B as the offline model, from the same examples |
-| Hermes | Mac | CLI and Desktop, with direct and retrieval providers over SSH |
-
-Each node needs about 475.3 GiB for the pinned files plus the container image and at least 60 GiB spare for caches. Training also needs space on `blackwells1`: 285 GiB for each DeepSeek candidate, and 106 GiB once for the Qwen files. The verifier resumes partial downloads, checks the Git or LFS hash of each published file and validates all 48 shards against the index. Reapplying uses the local verification receipt while metadata is unchanged. Repeated deployments do not retrain or stop a healthy endpoint when inputs are identical.
-
-## Operations
-
-| Command | Behavior |
+| Command | Scope |
 |---|---|
-| `./run deploy.yml` | Provision both hosts and the Mac. Checks all 16 ranks on initial deployment. |
-| `./run platform.yml` | Provision the host dependencies and the runtime image. |
-| `./run model.yml` | Resume or verify the checkpoint on both hosts. |
-| `./run preflight.yml` | Test all 16 GPUs while idle. Fails if GPUs are in use. |
-| `./run inference.yml` | Apply the serving unit, verify authentication and require a correct generated answer. |
-| `./run rag.yml` | Refresh the index and verify the retrieval service. |
-| `./run hermes-kimi.yml` | Add the running Kimi model to the Hermes picker over SSH on port 18082. |
-| `./run hermes.yml` | Install or adopt the pinned native apps, verify tunnels and update the default profile. |
-| `./run kimi-hyperflare.yml` | Build the [GPU-only Kimi reviewer](roles/kimi/README.md) and stage Moonshot MXFP4 on both hosts. |
-| `./run kimi.yml` | Stage the alternative vLLM configuration with CPU weight offload. |
-| `./run sft.yml` | Install the trainer. With the arguments below, train one candidate. |
+| `./run inference.yml --tags prepare` | Install host prerequisites and verify or resume the pinned checkpoint. |
+| `./run inference.yml` | Start both replicas and the session router. The startup guard refuses occupied GPUs and port conflicts. |
+| `./run inference.yml --tags verify_router` | Check session assignments with authenticated model catalog requests. |
+| `./run hermes-remote.yml` | Set up the Mac client, remote gateway, profiles and SSH tunnel. Desktop and the web shortcut open `marine-robotics`. |
+| `./run credentials.yml --vault-id iris@prompt` | Install the six vaulted tool logins under the remote Hermes account. |
+| `./run sft.yml` | Check `../../sft-data` locally. No host or GPU work. |
 
-Use `./run` without limiting the host set for deployment and distributed preflight. The single-host playbooks already select the intended host. The SSH tunnels forward `127.0.0.1:18081/v1` to the direct API and `127.0.0.1:18083/v1` to RAG. Both require the generated credential. It stays in `/etc/deepseek/api-key` on the serving host and the private Hermes environment on the Mac. The roles preserve sessions, skills and unrelated providers. Start a new Hermes session after changing the profile. See [Hermes](roles/hermes_client/README.md) and [RAG](roles/deepseek_rag/README.md).
+## Serving and Hermes
 
-Preflight reduces a scalar and a 16 MiB tensor and gathers the ranks. Both hosts use shared memory locally and TCP sockets between hosts. Direct GPU peer transfers and custom all-reduce are disabled for the observed translated IOMMU configuration. A fresh eight-rank local test runs on every inference start.
+The model is [mistralai/NemoChonk-Flash-422B-A24B-Preview](https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview/tree/5941d164b2d55751022d52304750b9878eafac29).
+The 13 native weight shards and supporting files occupy 240.6 GiB in
+`/srv/mistral/model`. Allow another 80 GiB for working space plus room for images.
+The downloader verifies the upstream Git and SHA-256 hashes and checks the shard
+index. It retains a file fingerprint receipt and refuses to replace corrupt
+published files.
 
-## Review a DeepSeek answer with Kimi
+Each vLLM replica uses four GPUs, three speculative tokens, text and tool
+calling, and a 65,536-token context. They share a read-only checkpoint and the
+server-generated key in `/etc/mistral/api-key`. All listeners are loopback-only.
 
-Save the task, relevant evidence and proposed answer together in a text file. Run this from the Ansible directory when both nodes can be dedicated to the review.
+| Service | GPUs | Port |
+|---|---|---|
+| `mistral-inference@0` (flash-0) | 0–3 | 8001 |
+| `mistral-inference@1` (flash-1) | 4–7 | 8002 |
+| `mistral-router` (HAProxy) | — | 8000 |
+
+[Hermes](roles/hermes_remote/README.md) runs from the XiaoBots Git checkout on
+`blackwells1` and connects to `http://127.0.0.1:8000/v1`. The first request with a
+new Hermes conversation ID takes the next healthy replica in round-robin order.
+HAProxy [stores a hash of the ID](https://docs.haproxy.org/2.8/configuration.html#4.2-stick%20on)
+for repeat requests. Calls without an ID rotate separately. The response header
+`X-Mistral-Replica` identifies the serving instance.
+
+If one replica goes down, subsequent calls can use the other. Interrupted streams
+are never replayed. A recovered replica rejoins rotation for new sessions.
+Assignments expire after seven idle days or a router restart. The router holds up
+to 100,000 assignments. Both replicas depend on the same host, router and gateway.
+
+Desktop connects to **blackwells1 (persistent)** through the SSH forward from
+port 19120 to 9120 with a separate gateway credential. Open
+[the web app](http://127.0.0.1:19120/?profile=marine-robotics) through the same
+tunnel. Both remote profiles use automatic context compaction. Start a new remote chat
+after switching models. Existing sessions can retain earlier model selections.
+
+The [benchmark harness](../benchmarks/README.md) uses separate serving ports.
+Its Flash client expects port 18101. This deployment uses 8000 for the router
+and 8001 and 8002 for Flash replicas. Avoid running the DeepSeek and Kimi
+benchmark clients against these occupied ports.
+
+## Private tool access
+
+The credentials play is independent of normal deployment. The controller reads
+`../../.private/xiaobots-tools.vault.yml` or an encrypted file specified by
+`-e tools_vault=/absolute/path`. Keep the vault file and password outside Git.
+Use `--vault-id iris@/absolute/private/password-file` for noninteractive access.
+The SSH account on `blackwells1` owns the mode 0600 netrc file. Hermes and tools
+executed as that account can read it. No credentials go into the model image,
+repository or dataset.
+
+Keep `xiaobots-tools-services.yml` next to the vault, or pass its path as
+`-e tools_services=/absolute/path`. Its `services` list contains six entries
+of the form `[host.example.org, login, vault_netrc_example_token]`.
+The third field names a password in the vault. A login can reference a
+vault variable such as `"{{ tools.vault_netrc_gerrit_username }}"`.
+Keep this mapping private with mode 0600.
+It preserves entries outside its managed block. AWS and PDX are unconfigured.
+
+## Verification
 
 ```sh
-./run kimi-hyperflare.yml --check -e kimi_action=review -e kimi_input=/absolute/path/question.md
-./run kimi-hyperflare.yml -e kimi_action=review -e kimi_input=/absolute/path/question.md
-```
-
-This writes `question.md.kimi.md` on the controller. DeepSeek and RAG generation pause while Kimi uses all 16 GPUs. A review started this way releases them automatically. The first run downloads about 1.56 TB per host unless you stage it in advance. The Hyperflare port keeps all weights on GPU and fails if they do not fit. See [Kimi](roles/kimi/README.md) for its validation status, interactive API and recovery.
-
-## Training
-
-```sh
-./run sft.yml -e sft_model=deepseek -e sft_data=/absolute/folder -e sft_run=example-001
-```
-
-`sft_model=qwen` trains the offline model from the same folder. Everything that can fail early is checked while the endpoint still serves. During training, chat and RAG generation are unavailable. Afterwards the node starts the endpoint again by itself, even if the run failed or this computer disconnected. The folder of a failed run is kept for diagnosis, and the next attempt needs a new name.
-
-A trained candidate stays separate. To serve one from DeepSeek, set `deepseek_serving_model_dir` to `/srv/deepseek/training/<run>/merged` and reapply `./run inference.yml`. Restore the default to return to the unmodified checkpoint. [The trainer's README](roles/sft/README.md) explains the format of the examples, the results and what has been checked.
-
-## Diagnostics
-
-```sh
-ssh blackwells1 'sudo systemctl status deepseek-inference deepseek-rag --no-pager'
-ssh blackwells1 'sudo journalctl -u deepseek-inference -n 80 --no-pager'
-./run deploy.yml --syntax-check
-for role in deepseek_model deepseek_rag hermes_client kimi; do
-    .venv/bin/python -B -m unittest discover -s "roles/$role/tests"
+for play in deploy.yml inference.yml hermes-remote.yml credentials.yml sft.yml; do
+    ./run "$play" --syntax-check || exit 1
 done
+for role in mistral_model hermes_client hermes_remote sft; do
+    .venv/bin/python -B -m unittest discover -s "roles/$role/tests" || exit 1
+done
+ssh blackwells1 'systemctl is-active mistral-inference@0 mistral-inference@1 mistral-router hermes-remote'
+ssh blackwells1 'sudo journalctl -u "mistral-inference@*.service" -n 30 --no-pager'
 ```
 
-The diagnostic SSH examples use local aliases. The playbooks themselves use inventory DNS names. The tests in `roles/sft` also need PyTorch, safetensors and Transformers. A training run executes them in the serving image first.
+Deployment checks readiness, model identity, context and authentication without
+generating a completion. Reapplying an unchanged service leaves it running.

@@ -1,0 +1,125 @@
+---
+- name: Bootstrap Python and apt on a minimal Ubuntu host
+  ansible.builtin.raw: |
+    if ! /usr/bin/python3 -c "import apt, ssl" >/dev/null 2>&1 || ! test -s /etc/ssl/certs/ca-certificates.crt; then
+      apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-apt ca-certificates && echo BOOTSTRAPPED
+    fi
+  register: mistral_python
+  changed_when: "'BOOTSTRAPPED' in mistral_python.stdout"
+
+- name: Discover the operating system
+  ansible.builtin.setup:
+
+- name: Require the target platform and pinned artifacts
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname in ['blackwells0', 'blackwells1']
+      - ansible_facts.distribution == 'Ubuntu'
+      - ansible_facts.distribution_version == '24.04'
+      - ansible_facts.architecture == 'x86_64'
+      - mistral_model_id == 'mistralai/NemoChonk-Flash-422B-A24B-Preview'
+      - mistral_revision == '5941d164b2d55751022d52304750b9878eafac29'
+
+- name: Install base packages
+  ansible.builtin.apt:
+    name: [ca-certificates, curl, iproute2, kmod, openssl, util-linux, python3-venv]
+    state: present
+    update_cache: true
+    cache_valid_time: 86400
+    lock_timeout: 300
+
+- name: Probe current runtime components
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - docker --version
+    - nvidia-ctk --version
+    - nvidia-smi --query-gpu=driver_version --format=csv,noheader
+  register: mistral_probe
+  failed_when: false
+  changed_when: false
+
+- name: Install Docker Engine when missing
+  ansible.builtin.apt:
+    name: docker.io
+    state: present
+  when: mistral_probe.results[0].rc != 0
+
+- name: Bootstrap NVIDIA drivers and container runtime as needed
+  ansible.builtin.include_tasks: nvidia.yml
+  when: >-
+    mistral_probe.results[1].rc != 0 or mistral_probe.results[2].rc != 0
+    or (mistral_probe.results[2].stdout_lines | first | default('0')).split('.')[0] | int < mistral_driver_branch | int
+
+- name: Require eight healthy 96 GB Blackwell cards
+  ansible.builtin.command:
+    argv: [nvidia-smi, "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader,nounits"]
+  register: mistral_cards
+  changed_when: false
+  failed_when: >-
+    mistral_cards.rc != 0 or mistral_cards.stdout_lines | length != 8 or
+    mistral_cards.stdout_lines | select('match', '^NVIDIA RTX PRO 6000 Blackwell.*?, 9[5-9][0-9]{3}, [0-9.]+$') | list | length != 8
+
+- name: Enable the container runtime
+  ansible.builtin.systemd_service:
+    name: docker
+    enabled: true
+    state: started
+
+- name: Keep NVIDIA device definitions current across reboots
+  ansible.builtin.systemd_service:
+    name: nvidia-cdi-refresh.path
+    enabled: true
+    state: started
+
+- name: Require Docker to discover all eight devices and the training group via CDI
+  ansible.builtin.command:
+    argv: [docker, info, --format, "{% raw %}{{json .DiscoveredDevices}}{% endraw %}"]
+  register: mistral_devices
+  changed_when: false
+  until: >-
+    mistral_devices.rc == 0 and
+    (mistral_devices.stdout | from_json | default([], true) | map(attribute='ID')
+     | select('match', '^nvidia[.]com/gpu=([0-7]|all)$') | unique | length) == 9
+  retries: 6
+  delay: 3
+
+- name: Create service group
+  ansible.builtin.group:
+    name: mistral
+    system: true
+
+- name: Create isolated service account
+  ansible.builtin.user:
+    name: mistral
+    group: mistral
+    system: true
+    create_home: false
+    home: "{{ mistral_root }}"
+    shell: /usr/sbin/nologin
+
+- name: Create managed service paths
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.group | default('mistral') }}"
+    mode: "{{ item.mode | default('0755') }}"
+    state: directory
+  loop:
+    - {path: "{{ mistral_install_dir }}", group: root}
+    - {path: "{{ mistral_root }}", group: root}
+    - {path: /etc/mistral, mode: '0750'}
+
+- name: Configure shared-memory communication locally and sockets between hosts
+  ansible.builtin.copy:
+    dest: /etc/mistral/nccl.env
+    mode: '0644'
+    content: |
+      NCCL_P2P_DISABLE=1
+      NCCL_SHM_DISABLE=0
+      NCCL_CUMEM_HOST_ENABLE=0
+      NCCL_IB_DISABLE=1
+      NCCL_NET=Socket
+      NCCL_SOCKET_IFNAME={{ mistral_interface }}
+      GLOO_SOCKET_IFNAME={{ mistral_interface }}
+      TORCH_NCCL_ASYNC_ERROR_HANDLING=1
+      OMP_NUM_THREADS=4

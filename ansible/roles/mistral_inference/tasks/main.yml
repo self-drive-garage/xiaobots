@@ -1,0 +1,134 @@
+---
+- name: Require the pinned Flash engine on the inference host
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname == 'blackwells1'
+      - mistral_model_id == 'mistralai/NemoChonk-Flash-422B-A24B-Preview'
+      - mistral_image is match('^vllm/vllm-openai@sha256:[0-9a-f]{64}$')
+      - mistral_replica_ports | length == 2
+      - 1024 <= mistral_replica_ports[0] | int <= 65535
+      - 1024 <= mistral_replica_ports[1] | int <= 65535
+      - mistral_replica_ports | map('int') | unique | length == 2
+      - mistral_api_port | int not in mistral_replica_ports | map('int')
+      - 8192 <= mistral_context_length | int <= 65536
+
+- name: Refuse to activate inference during training
+  ansible.builtin.command: test ! -e /run/mistral-training.lock
+  changed_when: false
+
+- name: Check the local vLLM image
+  ansible.builtin.command: "docker image inspect --format {% raw %}{{.Id}}{% endraw %} {{ mistral_image }}"
+  changed_when: false
+  failed_when: false
+  register: mistral_image_probe
+
+- name: Fetch the pinned engine if absent
+  ansible.builtin.command: "docker pull --quiet {{ mistral_image }}"
+  when: mistral_image_probe.rc != 0
+  changed_when: true
+  retries: 3
+  delay: 10
+
+- name: Generate the endpoint key once on the server
+  ansible.builtin.shell: |
+    set -eu
+    umask 077
+    tmp=$(mktemp /etc/mistral/.key.XXXXXXXX)
+    trap 'unlink "$tmp"' EXIT
+    openssl rand -hex 32 > "$tmp"
+    ln "$tmp" /etc/mistral/api-key
+  args:
+    creates: /etc/mistral/api-key
+  no_log: true
+
+- name: Restrict the key to root
+  ansible.builtin.file:
+    path: /etc/mistral/api-key
+    state: file
+    owner: root
+    group: root
+    mode: '0600'
+
+- name: Install the four-GPU launcher
+  ansible.builtin.template:
+    src: serve.sh.j2
+    dest: /opt/mistral/serve.sh
+    mode: '0755'
+    validate: /bin/bash -n %s
+  register: mistral_launcher
+
+- name: Track changes to runtime inputs
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - /etc/mistral/api-key
+    - /etc/mistral/nccl.env
+  register: mistral_runtime_inputs
+
+- name: Install the Mistral replica service template
+  ansible.builtin.template:
+    src: mistral-inference@.service.j2
+    dest: /etc/systemd/system/mistral-inference@.service
+    mode: '0644'
+  register: mistral_unit
+
+- name: Load the updated service template before either replica starts
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: mistral_unit.changed
+
+- name: Activate both Mistral replicas and check their private APIs
+  block:
+    - name: Start both replicas before waiting for model loading
+      ansible.builtin.systemd_service:
+        name: "mistral-inference@{{ item }}.service"
+        enabled: true
+        state: "{{ 'restarted' if mistral_unit.changed else 'started' }}"
+      loop: [0, 1]
+
+    - name: Wait for readiness and verify authentication and the model ID on the server
+      ansible.builtin.command:
+        argv: [python3, "-", "{{ mistral_replica_ports[item] }}", "{{ mistral_model_id }}", "{{ item }}"]
+        stdin: |
+          import http.client, json, pathlib, subprocess, sys
+          replica = sys.argv[3]
+          if subprocess.call(["systemctl", "is-active", "--quiet", f"mistral-inference@{replica}.service"]):
+              sys.exit(2)
+          # The launcher checks port ownership before Docker creates its CID file.
+          if not pathlib.Path(f"/run/mistral-inference-{replica}/id").is_file():
+              sys.exit(1)
+          def get(path, headers=None):
+              client = http.client.HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=5)
+              client.request("GET", path, headers=headers or {})
+              return client.getresponse()
+          try:
+              if get("/health").status != 200:
+                  sys.exit(1)
+              if get("/v1/models").status not in (401, 403):
+                  sys.exit(2)
+              key = pathlib.Path("/etc/mistral/api-key").read_text().strip()
+              response = get("/v1/models", {"Authorization": "Bearer " + key})
+              if response.status != 200 or sys.argv[2] not in [m["id"] for m in json.load(response)["data"]]:
+                  sys.exit(2)
+          except (OSError, http.client.HTTPException):
+              sys.exit(1)
+          except (ValueError, KeyError, TypeError):
+              sys.exit(2)
+      loop: [0, 1]
+      register: mistral_health
+      changed_when: false
+      until: mistral_health.rc != 1
+      failed_when: mistral_health.rc != 0
+      retries: 240
+      delay: 10
+  rescue:
+    - name: Disable only the replicas that failed activation
+      ansible.builtin.systemd_service:
+        name: "mistral-inference@{{ item }}.service"
+        state: stopped
+        enabled: false
+      loop: "{{ ansible_failed_result.results | default([]) | selectattr('failed', 'defined') | selectattr('failed') | map(attribute='item') | list }}"
+    - name: Report activation failure
+      ansible.builtin.fail:
+        msg: Inspect journalctl -u 'mistral-inference@*.service' on blackwells1.
