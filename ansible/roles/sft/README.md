@@ -36,11 +36,15 @@ The endpoint also returns after a cancelled run. Only a restart of the node in t
 
 ## Examples
 
-The data folder holds `train.jsonl`, `validation.jsonl` and `test.jsonl`, with one example per line. [examples/](examples) has eight made-up ones.
+The data folder holds `train.jsonl`, `validation.jsonl` and `test.jsonl`, with one example per line. [examples/](examples) has eight synthetic incident examples. A knowledge example supplies all four metadata fields below. A legacy incident example supplies only `incident` as metadata. Both formats share the same split groups, so related examples must stay together even when their formats differ.
 
 | Key | Meaning |
 |---|---|
-| `incident` | The real event behind the example. All variants of one incident belong in the same file. |
+| `concept` | The reusable idea a knowledge example teaches. |
+| `task_type` | One of `concept`, `derivation`, `worked_example`, `implementation` or `design`. |
+| `split_group` | The shared identity for dependent knowledge examples. |
+| `sources` | A nonempty list of objects with `source` and `locator` strings. |
+| `incident` | Legacy event identifier replacing the four knowledge fields. |
 | `messages` | OpenAI chat messages, including tool calls and their results. Every assistant message is learned unless it has `"learn": false`; the last one always is. |
 | `reasoning_content` | Optional reasoning of an assistant message. Give it to all learned messages of an example or to none. |
 | `tools` | The function definitions available in this example, if any. |
@@ -48,11 +52,21 @@ The data folder holds `train.jsonl`, `validation.jsonl` and `test.jsonl`, with o
 
 The validation examples choose the best epoch. The test examples are used only at the end, to compare the candidate with the untouched model.
 
-You can check a folder without the node. This reports messages in the wrong order, an incident or a prompt that appears in two files, and text that looks like a password or a key:
+The [schema validator](files/data.py) runs locally. It checks message ordering, repeated groups or prompts across splits, source metadata and common secret patterns.
 
 ```sh
 python3 roles/sft/files/data.py /absolute/folder
 ```
+
+### Pinned benchmark release
+
+The [release helper](files/release.py) checks the combined SHA-256 of the three split files before and after loading. It also requires one plain user question and assistant answer per row. The private inputs stay outside the checkout. From the `ansible` folder, use the following command to check the pinned release and print counts and hashes only.
+
+```sh
+python3 -B roles/sft/files/release.py /absolute/folder
+```
+
+`load_verified(folder)` gives the local benchmark all three splits with metadata. Supplying a second directory argument writes two new message-only JSONL files for training and validation. Use an existing private directory. Test answers and source metadata stay out of that export. The general trainer above accepts the broader schema through `data.py`.
 
 An example may have up to 16,384 tokens in either model's format. Longer ones are refused and never cut.
 
