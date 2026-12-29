@@ -36,11 +36,11 @@
 - name: Verify the adapter and full validation trajectory on rank zero
   ansible.builtin.command:
     argv:
-      - python3
-      - -B
-      - "{{ sft_run_dir }}/files/check_tokens.py"
-      - --verify-run
-      - "{{ sft_run_dir }}/output/checkpoints"
-      - "31666"
+      - /bin/bash
+      - "{{ sft_run_dir }}/files/train.sh"
+      - verify
+      - "{{ sft_run_dir }}"
+      - "{{ sft_image }}"
+      - "{{ mistral_model_dir }}"
   when: inventory_hostname == 'blackwells1'
   changed_when: false

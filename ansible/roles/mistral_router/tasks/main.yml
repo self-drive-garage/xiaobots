@@ -38,7 +38,7 @@
   ansible.builtin.script:
     cmd: >-
       {{ role_path }}/files/verify_routes.py {{ mistral_api_port }}
-      {{ mistral_affinity_header }} {{ mistral_model_id }}
+      {{ mistral_affinity_header }} {{ flash_served_id | default(mistral_model_id) }}
     executable: /usr/bin/python3
   register: router_verify
   until: router_verify is succeeded

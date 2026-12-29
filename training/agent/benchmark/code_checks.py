@@ -27,6 +27,35 @@ def submission(row):
     return fingerprint({key: row[key] for key in ("model", "id", "prompt_sha256", "answer", "status")})
 
 
+def protect_blinded(run, label, batch):
+    """Allow incremental checks without invalidating existing review packets."""
+    path = run / f"{label}-code.json"
+    key_file = run / "key.json"
+    if path.is_symlink() or key_file.is_symlink():
+        raise ValueError("Unsafe code result or blinding key")
+    if not path.exists() or not key_file.exists():
+        return
+    previous = json.loads(path.read_text())
+    if previous == batch:
+        return
+    blinded = json.loads(key_file.read_text())
+    models = HOSTS if label == "reference" else [label]
+    frozen = {
+        key for key in previous["results"]
+        if any(f"{model}/knowledge-{key}" in blinded for model in models)
+    }
+    # All candidate checks depend on the entire reference calibration.
+    if frozen and (
+        label == "reference"
+        or any(previous.get(k) != batch.get(k) for k in ("configuration", "calibration_sha256"))
+        or any(
+            previous[field][key] != batch[field].get(key)
+            for key in frozen for field in ("inputs", "results")
+        )
+    ):
+        raise ValueError(f"Cannot replace blinded executable results in {path.name}")
+
+
 def valid_result(key, result):
     if not isinstance(result, dict) or result.get("id") != key:
         return False

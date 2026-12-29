@@ -41,6 +41,10 @@ args=(--rm --pull=never --init --user "$worker" --security-opt=no-new-privileges
       -e HF_HUB_DISABLE_TELEMETRY=1 -e PYTHONDONTWRITEBYTECODE=1 -e WANDB_MODE=disabled
       -v "$model:/model:ro" -v "$run/data:/data:ro" -v "$run/files:/sft:ro"
       --workdir /tmp --entrypoint /opt/venv/bin/python)
+if [[ $action == verify ]]; then
+    exec docker run "${args[@]}" --network=none -e OMP_NUM_THREADS=4 \
+        -v "$run/output:/output:ro" "$image" /sft/check_tokens.py --verify-run /output/checkpoints 31666
+fi
 if [[ $action == check ]]; then
     exec docker run "${args[@]}" --network=none "$image" /sft/check_tokens.py
 fi
@@ -51,10 +55,10 @@ port=$7
 exec >>"$run/train.log" 2>&1
 mkdir -m 0700 "$lock"
 echo "$INVOCATION_ID" > "$lock/owner"
+for unit in "${units[@]}"; do
+    if systemctl is-active --quiet "$unit"; then active+=("$unit"); fi
+done
 if [[ $rank == 0 ]]; then
-    for unit in "${units[@]}"; do
-        if systemctl is-active --quiet "$unit"; then active+=("$unit"); fi
-    done
     state=/srv/hermes/state/gateway_state.json
     if [[ -e $state ]] || systemctl is-active --quiet hermes-remote.service; then
         python3 - "$state" <<'PY'
@@ -81,11 +85,11 @@ if type(count) is not int or count != 0 or work not in (None, []) or type(pendin
     sys.exit("Hermes has active work or an invalid status. Inference remains online.")
 PY
     fi
-    if (( ${#active[@]} )); then
-        # Record both replicas before a single parallel stop, including partial failures.
-        for unit in "${active[@]}"; do touch "$lock/$unit"; done
-        systemctl stop "${active[@]}"
-    fi
+fi
+if (( ${#active[@]} )); then
+    # Record both replicas before stopping, including a previously deployed baseline.
+    for unit in "${active[@]}"; do touch "$lock/$unit"; done
+    systemctl stop "${active[@]}"
 fi
 for _ in {1..60}; do
     users=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader)

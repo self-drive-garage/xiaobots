@@ -1,18 +1,22 @@
 """Use the same validation loader before and during fine-tuning."""
 
-import math
-
 from nemo_automodel.recipes.vlm.finetune import FinetuneRecipeForVLM
+
+from check_tokens import check_metrics
 
 
 class ValidationRecipe(FinetuneRecipeForVLM):
+    def log_val_metrics(self, log_data):
+        # This hook sees globally reduced counts on every rank, before the
+        # parent logs on rank zero and returns only val_loss to the scheduler.
+        check_metrics(log_data.metrics, log_data.step)
+        super().log_val_metrics(log_data)
+        self.metric_logger_valid.flush()
+
     def _run_validation_loader(self, *, step=None):
         metrics = super()._run_validation_loader(step=step)
-        # NeMo buffers 100 records by default. Expose each result while the run is live.
-        self.metric_logger_valid.flush()
-        loss = metrics.get("val_loss", math.nan)
-        if not math.isfinite(loss) or loss < 0:
-            raise ValueError("Missing or invalid validation loss")
+        if "val_loss" not in metrics:
+            raise ValueError("Missing validation loss")
         return metrics
 
     def run_train_validation_loop(self):

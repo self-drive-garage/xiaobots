@@ -1,8 +1,8 @@
 # Mistral 5 Flash on the Blackwells
 
 Run commands here on the Mac. `./run` sets up the pinned Ansible controller.
-The normal deployment touches `blackwells1` and the Mac. Only an explicit
-[training run](roles/sft/README.md) uses `blackwells0`.
+The normal deployment touches `blackwells1` and the Mac. A named
+[training run](roles/sft/README.md) and the optional comparison deploy use both hosts.
 
 ```sh
 ./run deploy.yml
@@ -25,6 +25,7 @@ on a fresh Mac. It checks the revision of an existing installation before procee
 | `./run inference.yml --tags verify_router` | Check session assignments with authenticated model catalog requests. |
 | `./run hermes-remote.yml` | Set up the Mac client, remote gateway, profiles and SSH tunnel. Desktop and the web shortcut open `marine-robotics`. |
 | `./run credentials.yml --vault-id iris@prompt` | Install the six vaulted tool logins under the remote Hermes account. |
+| `./run comparison.yml -e sft_run=flash-001` | Deploy a verified completed run on blackwells1 and the original on blackwells0. |
 | `./run sft.yml` | Check `../../sft-data` locally. No host or GPU work. |
 
 ## Serving and Hermes

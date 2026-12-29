@@ -2,7 +2,7 @@
 - name: Require the pinned Flash engine on the inference host
   ansible.builtin.assert:
     that:
-      - inventory_hostname == 'blackwells1'
+      - inventory_hostname == 'blackwells1' or (inventory_hostname == 'blackwells0' and flash_comparison | default(false) | bool)
       - mistral_model_id == 'mistralai/NemoChonk-Flash-422B-A24B-Preview'
       - mistral_image is match('^vllm/vllm-openai@sha256:[0-9a-f]{64}$')
       - mistral_replica_ports | length == 2
@@ -89,7 +89,7 @@
 
     - name: Wait for readiness and verify authentication and the model ID on the server
       ansible.builtin.command:
-        argv: [python3, "-", "{{ mistral_replica_ports[item] }}", "{{ mistral_model_id }}", "{{ item }}"]
+        argv: [python3, "-", "{{ mistral_replica_ports[item] }}", "{{ flash_served_id | default(mistral_model_id) }}", "{{ item }}"]
         stdin: |
           import http.client, json, pathlib, subprocess, sys
           replica = sys.argv[3]
@@ -131,4 +131,4 @@
       loop: "{{ ansible_failed_result.results | default([]) | selectattr('failed', 'defined') | selectattr('failed') | map(attribute='item') | list }}"
     - name: Report activation failure
       ansible.builtin.fail:
-        msg: Inspect journalctl -u 'mistral-inference@*.service' on blackwells1.
+        msg: Inspect journalctl -u 'mistral-inference@*.service' on {{ inventory_hostname }}.

@@ -118,12 +118,15 @@ def review(client, prompt, files, end, record, checkpoint):
         browse = round_no < 6 and ops < 18 and budget > 0 and spent < 4096
         cap = 4096 - spent if browse else 8192
         if not browse:
-            messages.append(
-                {
-                    "role": "user",
-                    "content": "File access is now closed. Submit your final review based on the evidence already available. Do not request more tools. Keep the original word limit.",
-                }
+            instruction = (
+                "File access is now closed. Submit your final review based on the evidence "
+                "already available. Do not request more tools. Keep the original word limit."
             )
+            if messages[-1]["role"] == "user":
+                # An empty first turn can use the whole exploration allowance.
+                messages[-1]["content"] += "\n\n" + instruction
+            else:
+                messages.append({"role": "user", "content": instruction})
         msg, s = client.request(messages, TOOLS if browse else None, cap, end)
         s.update(tools_enabled=browse, operations=[])
         record["rounds"].append(s)

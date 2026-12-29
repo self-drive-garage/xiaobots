@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from bench import HOSTS
+from bench import HOSTS, sha
 from code_checks import submission
 from ops.fetch import install
 
@@ -20,7 +20,7 @@ class FetchTest(unittest.TestCase):
         self.model = HOSTS["flash"][1]
         self.row = {
             "id": "knowledge-01", "model": self.model, "answer": "first",
-            "status": "complete", "prompt_sha256": "prompt",
+            "status": "complete", "prompt_sha256": sha("prompt"),
         }
         for folder in (self.stage, self.run):
             (folder / "flash").mkdir(parents=True)
@@ -40,13 +40,54 @@ class FetchTest(unittest.TestCase):
         error = dict(self.row, status="error", answer="")
         (self.run / self.name).write_text(json.dumps(error))
         row = dict(self.row, prior_errors=[error])
-        for bad in [self.row, dict(row, prompt_sha256="other")]:
+        for bad in [self.row, dict(row, prompt_sha256=sha("other"))]:
             (self.stage / self.name).write_text(json.dumps(bad))
             with self.assertRaisesRegex(ValueError, "existing attempt"):
                 install(self.stage, self.run)
         (self.stage / self.name).write_text(json.dumps(row))
         install(self.stage, self.run)
         self.assertEqual(json.loads((self.run / self.name).read_text()), row)
+
+    def test_reject_invalid_status_on_new_attempt_and_retry(self):
+        error = dict(self.row, status="error", answer="")
+        for prior in ([], [error]):
+            if prior:
+                (self.run / self.name).write_text(json.dumps(error))
+            for state in ("pending", "unknown"):
+                row = dict(self.row, status=state, prior_errors=prior)
+                (self.stage / self.name).write_text(json.dumps(row))
+                with self.assertRaisesRegex(ValueError, "Invalid response"):
+                    install(self.stage, self.run)
+
+    @patch("ops.fetch.CONTRACT_COUNT", 2)
+    def test_frozen_checks_allow_incremental_results_only_for_unblinded_answers(self):
+        (self.run / "key.json").write_text('{"flash/knowledge-01":["label","checksum"]}')
+        batch = {
+            "configuration": {"run": self.run.name}, "model": self.model,
+            "inputs": {}, "results": {},
+        }
+        for key in ("01", "02"):
+            row = dict(self.row, id=f"knowledge-{key}")
+            (self.run / f"flash/knowledge-{key}.json").write_text(json.dumps(row))
+            batch["inputs"][key] = submission(row)
+            batch["results"][key] = {"id": key, "status": "pass", "passed": 2, "total": 2}
+        dest = self.run / "flash-code.json"
+        dest.write_text(json.dumps(batch))
+        (self.run / "reference-code.json").write_text(json.dumps(batch))
+        for key in ("02", "01"):
+            changed = dict(batch["results"][key], status="fail", passed=0)
+            batch["results"][key] = changed
+            (self.stage / dest.name).write_text(json.dumps(batch))
+            if key == "02":
+                install(self.stage, self.run)
+                self.assertEqual(json.loads(dest.read_text()), batch)
+            else:
+                with self.assertRaisesRegex(ValueError, "blinded"):
+                    install(self.stage, self.run)
+                self.assertEqual(json.loads(dest.read_text())["results"]["01"]["status"], "pass")
+        (self.stage / dest.name).rename(self.stage / "reference-code.json")
+        with self.assertRaisesRegex(ValueError, "blinded"):
+            install(self.stage, self.run)
 
     @patch("ops.fetch.CONTRACT_COUNT", 1)
     def test_code_refresh_must_match_frozen_submission(self):

@@ -7,12 +7,14 @@ import hashlib
 import http.client
 import json
 import os
-import queue
+import re
 import socket
 import sys
 import threading
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+from itertools import cycle, islice
+from tempfile import NamedTemporaryFile
 
 from paths import ROOT
 
@@ -40,6 +42,18 @@ HOSTS = {
     "flash": (18101, "mistralai/NemoChonk-Flash-422B-A24B-Preview"),
     "kimi": (8001, "moonshotai/Kimi-K3.1-Pro"),
 }
+
+
+def comparison_hosts(run):
+    """The two deployed routers listen on the same loopback port on separate hosts."""
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}", run):
+        raise ValueError("Invalid Flash training run")
+    return {"flash": (8000, HOSTS["flash"][1]), "flash-sft": (8000, "xiaobots/flash-sft-" + run)}
+
+
+if "XIAOBOTS_FLASH_RUN" in os.environ:
+    HOSTS = comparison_hosts(os.environ["XIAOBOTS_FLASH_RUN"])
+
 DEADLINE = 7200
 MAX_EVENT_BYTES = 1 << 20
 FINAL_STATES = {
@@ -53,10 +67,26 @@ def sha(data):
     return hashlib.sha256(data.encode()).hexdigest()
 
 
+@contextmanager
+def atomic_text(path):
+    """Publish one complete private file or leave the previous version intact."""
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError(f"Unsafe output path: {path}")
+    tmp = NamedTemporaryFile(mode="w", encoding="utf-8", newline="", dir=path.parent, delete=False)
+    try:
+        with tmp:
+            yield tmp
+        os.replace(tmp.name, path)
+    except BaseException:
+        with suppress(FileNotFoundError):
+            os.unlink(tmp.name)
+        raise
+
+
 def atomic(path, obj):
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n")
-    tmp.replace(path)
+    with atomic_text(path) as stream:
+        json.dump(obj, stream, ensure_ascii=False, indent=2)
+        stream.write("\n")
 
 
 class ServiceError(Exception):
@@ -67,6 +97,17 @@ class Client:
     def __init__(self, name, key):
         self.port, self.model = HOSTS[name]
         self.headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        self.lock = threading.Lock()
+        self.streams = set()
+        self.cancelled = False
+
+    def cancel(self):
+        """Interrupt blocked reads as well as ongoing multi-turn reviews."""
+        with self.lock:
+            self.cancelled = True
+            for stream in self.streams:
+                with suppress(OSError):
+                    stream.shutdown(socket.SHUT_RDWR)
 
     def catalog(self):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
@@ -76,6 +117,9 @@ class Client:
             if res.status != 200:
                 raise ServiceError("catalog HTTP " + str(res.status))
             rows = json.load(res)["data"]
+            # The candidate also accepts the original name for existing Hermes sessions.
+            if self.model == HOSTS["flash"][1] and any(m["id"].startswith("xiaobots/flash-sft-") for m in rows):
+                raise ServiceError("refusing to measure a tuned alias as the original Flash model")
             model = next((m for m in rows if m["id"] == self.model), None)
             if not model or int(model.get("max_model_len") or 65536) < 65536:
                 raise ServiceError("wrong model or context in catalog")
@@ -99,15 +143,22 @@ class Client:
         start = now()
         if start >= end:
             raise TimeoutError()
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=end - start)
+        if self.cancelled:
+            raise ServiceError("batch cancelled")
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=min(10, end - start))
         calls, answer, reason, usage = {}, [], [], {}
         first = last = finish = reason_key = None
-        timer = None
+        timer = stream = None
         try:
             # HTTPConnection.timeout is an inactivity limit. Interrupt the
             # actual socket even if a partial header or SSE line keeps growing.
             conn.connect()
             stream = conn.sock
+            with self.lock:
+                if self.cancelled:
+                    raise ServiceError("batch cancelled")
+                self.streams.add(stream)
+            stream.settimeout(None)  # The deadline timer also interrupts partial reads.
 
             def expire():
                 with suppress(OSError):
@@ -174,18 +225,26 @@ class Client:
         except (OSError, http.client.HTTPException) as exc:
             if now() >= end:
                 raise TimeoutError() from exc
+            if self.cancelled:
+                raise ServiceError("batch cancelled") from exc
+            if isinstance(exc, TimeoutError):
+                raise ServiceError("loopback connection timeout") from exc
             raise
         finally:
             if timer is not None:
                 timer.cancel()
+            with self.lock:
+                self.streams.discard(stream)
             conn.close()
         if now() >= end:
             raise TimeoutError()
         if not usage or not finish:
+            if self.cancelled:
+                raise ServiceError("batch cancelled")
             raise ServiceError("missing finish or token accounting")
         msg = {"role": "assistant", "content": "".join(answer)}
         if calls:
-            msg["tool_calls"] = list(calls.values())
+            msg["tool_calls"] = [calls[i] for i in sorted(calls)]
             if reason_key:
                 msg[reason_key] = "".join(reason)
             for i, tc in calls.items():
@@ -207,6 +266,8 @@ def run(client, target, kind, key, jobs, retry_errors=False):
     ident = kind + "-" + key
     out = target / (ident + ".json")
     previous = None
+    if out.is_symlink():
+        raise ValueError(f"Unsafe attempt path: {out}")
     if out.exists():
         previous = json.loads(out.read_text())
         if previous["status"] != "error" or not retry_errors:
@@ -307,6 +368,33 @@ def work_items(suite):
     return work
 
 
+def collect(clients, target, work, jobs, retry_errors):
+    """Keep at most one task per worker outstanding and notice errors in completion order."""
+    tasks = zip(cycle(clients), work)
+    pending = set()
+    failed = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        try:
+            while failed < 2:
+                for client, pair in islice(tasks, jobs - len(pending)):
+                    if retry_errors and not (target / ("-".join(pair) + ".json")).is_file():
+                        raise ValueError("cannot retry a missing attempt")
+                    pending.add(pool.submit(run, client, target, *pair, jobs, retry_errors))
+                if not pending:
+                    break
+                done, pending = concurrent.futures.wait(
+                    pending, return_when=concurrent.futures.FIRST_COMPLETED
+                )
+                failed += sum(future.result() == "error" for future in done)
+        finally:
+            if pending:
+                for future in pending:
+                    future.cancel()
+                for client in clients:
+                    client.cancel()
+    return failed
+
+
 def main():
     os.umask(0o077)
     a = argparse.ArgumentParser()
@@ -350,7 +438,7 @@ def main():
         lock = (target / (name + ".lock")).open("a")
         fcntl.flock(lock, fcntl.LOCK_EX)
         locks.append(lock)
-    clients = queue.Queue()
+    clients = []
     for i in range(args.replicas):
         client = Client(args.model, key)
         client.port += i
@@ -364,24 +452,8 @@ def main():
             "workers",
             flush=True,
         )
-        clients.put(client)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-
-        def invoke(pair):
-            endpoint = clients.get()
-            clients.put(endpoint)
-            if args.retry_errors and not (target / ("-".join(pair) + ".json")).is_file():
-                raise ValueError("cannot retry a missing attempt")
-            return run(endpoint, target, *pair, args.jobs, retry_errors=args.retry_errors)
-
-        failed = 0
-        for state in pool.map(invoke, work):
-            if state == "error":
-                failed += 1
-            if failed >= 2:
-                pool.shutdown(wait=False, cancel_futures=True)
-                break
-    if failed:
+        clients.append(client)
+    if collect(clients, target, work, args.jobs, args.retry_errors):
         sys.exit(1)
 
 

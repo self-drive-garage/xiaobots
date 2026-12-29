@@ -2,6 +2,20 @@
 
 The harness compares first attempts on held-out knowledge questions and isolated source reviews. It uses the same [release verifier](../sft/release.py) and [schema loader](../sft/data.py) as the SFT data checks. The repository contains the evaluation code and synthetic tests. The actual evaluation requires private inputs.
 
+## Compare deployed Flash models
+
+After the [two-host deployment](../../../ansible/roles/sft/README.md#compare-with-the-original),
+run `python3 -B training/agent/benchmark/compare.py 'Your prompt'` from the checkout,
+or pipe a prompt on stdin. The command uses the trusted blackwells0 and blackwells1
+SSH aliases. It checks the two model identities before printing final answers.
+
+For a scored trial, set `XIAOBOTS_FLASH_RUN` to the training run name throughout
+collection, import and grading. This selects only `flash` on blackwells0 and
+`flash-sft` on blackwells1, each on its own loopback router at port 8000. Follow
+the [operations guide](ops/README.md) with a fresh trial and fetch both hosts.
+Use one evaluator for both sets of code checks. Unset the variable for the
+original four-model benchmark.
+
 ## Offline checks
 
 From the repository root, run the following tests with Python 3.9 or newer. They use the standard library and synthetic fixtures. They need no model, private dataset, network or GPU.

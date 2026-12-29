@@ -7,7 +7,10 @@ from pathlib import Path
 
 DATA = Path("/data")
 ROWS = {"train": 992, "validation": 166}
+SUPERVISED = {"train": 205451, "validation": 31666}
 RANKS = 16
+STEPS = [-1, 9, 19, 29, 39, 49, 59, 61]
+PROMPT = '<s>[MODEL_SETTINGS]{"reasoning_effort": "low"}[/MODEL_SETTINGS][INST]'
 
 
 def read_examples(split):
@@ -21,15 +24,33 @@ def read_examples(split):
     examples = []
     for number, line in enumerate(lines, 1):
         row = json.loads(line)
-        messages = row["messages"]
+        messages = row.get("messages") if isinstance(row, dict) else None
         if (
-            set(row) != {"messages"}
+            not isinstance(messages, list)
+            or set(row) != {"messages"}
+            or any(not isinstance(m, dict) or set(m) != {"role", "content"} for m in messages)
             or [m["role"] for m in messages] != ["user", "assistant"]
-            or any(set(m) != {"role", "content"} or not m["content"].strip() for m in messages)
+            or any(not isinstance(m["content"], str) or not m["content"].strip() for m in messages)
         ):
             raise ValueError(f"{split} line {number} needs one plain user and assistant pair")
         examples.append({"conversation": messages})
     return examples
+
+
+def check_turn(tokenizer, messages, ids, labels, where):
+    """Match the independent Tekken audit against the actual NeMo encoding."""
+    [marker], eos = tokenizer.assistant_turn_markers()
+    if len(ids) > 1025 or ids.count(marker) != 1 or ids.count(eos) != 1 or ids[-1] != eos:
+        raise ValueError(f"{where} has an invalid length or turn boundary")
+    start = ids.index(marker) + 1
+    question, answer = (m["content"] for m in messages)
+    if tokenizer.decode(ids[:start], skip_special_tokens=False) != f"{PROMPT}{question}[/INST]":
+        raise ValueError(f"{where} failed the prompt round trip")
+    if (
+        labels != [-100] * start + ids[start:]
+        or tokenizer.decode(ids[start:], skip_special_tokens=False) != f"[THINK][/THINK]{answer}</s>"
+    ):
+        raise ValueError(f"{where} failed the assistant mask or answer round trip")
 
 
 def load_rows(split, tokenizer):
@@ -40,22 +61,12 @@ def load_rows(split, tokenizer):
     examples = read_examples(split)
     # A single attempt prevents the wrapper from substituting another row on error.
     encoded = PreTokenizedDatasetWrapper(examples, tokenizer, max_retries=1, inject_fake_images=False)
-    [marker], eos = tokenizer.assistant_turn_markers()
     rows = []
     for index, example in enumerate(examples):
         sample = encoded[index]
         ids = sample["input_ids"].tolist()
         labels = sample["labels"].tolist()
-        where = f"{split} line {index + 1}"
-        if len(ids) > 1025 or ids.count(marker) != 1 or ids[-1] != eos:
-            raise ValueError(f"{where} has an invalid length or turn boundary")
-        start = ids.index(marker) + 1
-        answer = example["conversation"][-1]["content"]
-        if (
-            labels != [-100] * start + ids[start:]
-            or tokenizer.decode(ids[start:]) != f"[THINK][/THINK]{answer}</s>"
-        ):
-            raise ValueError(f"{where} failed the assistant mask or answer round trip")
+        check_turn(tokenizer, example["conversation"], ids, labels, f"{split} line {index + 1}")
         rows.append(sample)
 
     # Mask the extra slots needed to distribute validation evenly across ranks.
@@ -65,23 +76,89 @@ def load_rows(split, tokenizer):
     return rows
 
 
+def check_count(split, count, where):
+    expected = SUPERVISED[split]
+    if type(count) is not int or count != expected:
+        raise ValueError(f"Expected {expected} supervised {split} tokens {where}, got {count!r}")
+
+
+def check_metrics(metrics, step):
+    loss = metrics.get("val_loss")
+    if type(loss) not in (int, float) or not math.isfinite(loss) or loss < 0:
+        raise ValueError(f"Invalid validation loss at step {step}")
+    check_count("validation", metrics.get("num_label_tokens"), f"at step {step}")
+
+
+def check_adapter(path, config):
+    """Reload the pinned NeMo PEFT export on CPU without materializing the base model."""
+    import torch
+    from safetensors import SafetensorError, safe_open
+
+    targets = config.get("target_modules")
+    if (
+        config.get("peft_type") != "LORA" or config.get("r") != 16 or config.get("lora_alpha") != 32
+        or config.get("use_dora") or config.get("modules_to_save") or config.get("target_parameters")
+        or not isinstance(targets, list) or not targets
+        or any(not isinstance(t, str) or not t.startswith(("model.language_model.", "mtp."))
+               or not t.endswith("_proj") for t in targets)
+        or len(set(targets)) != len(targets)
+    ):
+        raise ValueError("Unexpected Flash LoRA configuration")
+
+    keys = {f"base_model.model.{target}.lora_{side}.weight" for target in targets for side in ("A", "B")}
+    changed = False
+    try:
+        with safe_open(path, framework="pt", device="cpu") as weights:
+            if set(weights.keys()) != keys:
+                raise ValueError("LoRA tensors differ from the configured projection pairs")
+            for target in targets:
+                prefix = f"base_model.model.{target}"
+                a, b = (weights.get_tensor(f"{prefix}.lora_{side}.weight") for side in ("A", "B"))
+                if (a.ndim != 2 or b.ndim != 2 or a.shape[0] != config["r"] or b.shape[1] != config["r"]
+                        or not a.shape[1] or not b.shape[0] or a.dtype != b.dtype
+                        or not a.is_floating_point() or not torch.isfinite(a).all() or not torch.isfinite(b).all()):
+                    raise ValueError(f"Invalid LoRA tensor shape, dtype or values for {target}")
+                # NeMo initializes B to zero. Check for an effective decoder update
+                # without constructing a full dense projection for every matrix.
+                if not changed and target.startswith("model.language_model.") and b.any():
+                    changed = any((block.float() @ a.float()).any() for block in b.split(64))
+    except SafetensorError as exc:
+        raise ValueError("Cannot reload LoRA tensors") from exc
+    if not changed:
+        raise ValueError("LoRA checkpoint has no nonzero decoder update")
+
+
 def verify_run(root, expected_tokens):
-    """Check the published adapter and every NeMo validation record on the host."""
-    files = list(root.glob("epoch_*/model/adapter_model.safetensors"))
-    if len(files) != 1 or not files[0].is_file() or files[0].stat().st_size < 1024:
-        raise ValueError("Missing or ambiguous LoRA output")
-    with (root / "validation.jsonl").open(encoding="utf-8") as stream:
-        records = [json.loads(line) for line in stream]
-    # NeMo logs zero-based optimizer steps. -1 is the pre-update baseline.
-    if [row["step"] for row in records] != [-1, 9, 19, 29, 39, 49, 59, 61]:
+    """Check the validation trajectory and final checkpoint in the training image."""
+    check_count("validation", expected_tokens, "for this release")
+    model = root / f"epoch_0_step_{STEPS[-1]}" / "model"
+    adapter = model / "adapter_model.safetensors"
+    config = model / "adapter_config.json"
+    log = root / "validation.jsonl"
+    if (
+        any(path.is_symlink() for path in (root, model.parent, model, adapter, config, log))
+        or not all(path.is_file() for path in (adapter, config, log))
+        or list(root.glob("epoch_*/model/adapter_model.safetensors")) != [adapter]
+    ):
+        raise ValueError("Missing, ambiguous or symlinked LoRA output")
+    steps = []
+    with log.open(encoding="utf-8") as stream:
+        for line_no, line in enumerate(stream, 1):
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid validation JSON at line {line_no}") from exc
+            if not isinstance(row, dict) or type(row.get("step")) is not int:
+                raise ValueError(f"Invalid validation step at line {line_no}")
+            steps.append(row["step"])
+            check_metrics(row, row["step"])
+    if steps != STEPS:
         raise ValueError("Missing, repeated or out-of-order validation steps")
-    for row in records:
-        loss = row["val_loss"]
-        if type(loss) not in (int, float) or not math.isfinite(loss) or loss < 0:
-            raise ValueError(f"Invalid validation loss at step {row['step']}")
-        if row["num_label_tokens"] != expected_tokens:
-            raise ValueError(f"Unexpected number of supervised validation tokens at step {row['step']}")
-    return files[0]
+    metadata = json.loads(config.read_text(encoding="utf-8"))
+    if not isinstance(metadata, dict):
+        raise ValueError("Malformed LoRA configuration")
+    check_adapter(adapter, metadata)
+    return adapter
 
 
 def main():
@@ -114,13 +191,20 @@ def main():
             batch = loader.collate_fn([row])
             labels = batch["labels"][0]
             original = row["labels"][1:]
+            # The collator pads before shifting, so a short input still
+            # includes its EOS, followed by masked padding.
+            keep = min(len(row["input_ids"]), 1024)
             if (
                 len(labels) != 1024
                 or not torch.equal(labels[:len(original)], original)
                 or (labels[len(original):] != -100).any()
+                or not torch.equal(batch["input_ids"][0, :keep], row["input_ids"][:keep])
+                or not torch.equal(batch["attention_mask"][0, :keep], row["attention_mask"][:keep])
+                or batch["attention_mask"][0, keep:].any()
             ):
-                raise ValueError(f"{split} line {i + 1} failed the next-token label check")
+                raise ValueError(f"{split} line {i + 1} failed the next-token batch check")
             supervised += (labels != -100).sum().item()
+        check_count(split, supervised, "before training")
         print(json.dumps({
             "split": split, "rows": ROWS[split], "padding_rows": len(rows) - ROWS[split],
             "longest": max(len(row["input_ids"]) for row in rows), "supervised": supervised,

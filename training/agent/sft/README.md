@@ -48,8 +48,16 @@ heading-controller test demonstrates this check with an in-memory fixture.
 | Test | 167 | 68 | Held out on the controller |
 
 The native Tekken processor renders a low-effort empty thinking block and
-supervises the assistant suffix through the end token. The [CPU check](check_tokens.py) verifies
-the exact answer, the prompt mask and the shifted next-token labels.
+supervises the assistant suffix through the end token. The [CPU check](check_tokens.py)
+requires an exact prompt and answer round trip, one end token, correct input
+and label alignment, and 205,451 training and 31,666 validation labels.
 Inputs use 1,024 positions after shifting. Overlong examples fail the check.
 Ten extra validation slots have no supervised labels so all 16 ranks participate
 without weighting any examples twice.
+
+The [validation hook](validation_recipe.py) checks the global label count and
+finite loss at baseline and every validation pass. After training, the same
+image checks all eight records and reloads the final rank-16 adapter on CPU.
+It checks the configured tensor pairs, dimensions, finite values and a nonzero
+decoder update. The adapter reload test requires PyTorch and safetensors.
+Serving compatibility and answer quality require separate evaluation.

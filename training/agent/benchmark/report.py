@@ -10,6 +10,7 @@ from grade import DEFAULT_RUN, MINUTES, ROOT, read, run_directory
 names = {
     "qwen": "Qwen4 35B A3B",
     "flash": "Mistral 5 Flash",
+    "flash-sft": "Mistral 5 Flash SFT",
     "kimi": "Kimi K3.1 Pro",
     "deepseek": "DeepSeek V4.1 Flash 1214",
 }
@@ -53,6 +54,8 @@ summary{cursor:pointer;font-weight:600} .yes{color:#007153} .no{color:#93380a} l
 <h1>Robotics engineering and knowledge</h1>
 <p>One attempt per model and task. Knowledge counts passing questions. The percentage gives each source group equal weight. Transfer covers eight separate source reviews. The paired reviews use the same question on two revisions.</p>"""
     ]
+    if "flash-sft" in summary:
+        parts.append("<p>Candidate <b>" + cell(snapshot["model_ids"]["flash-sft"]) + "</b></p>")
     first = next(iter(summary.values()))
     parts.append(
         "<p>Run <b>"

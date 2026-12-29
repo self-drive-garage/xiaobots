@@ -1,0 +1,103 @@
+---
+- name: Select the candidate and pinned training runtime
+  ansible.builtin.set_fact:
+    sft_image: "xiaobots/mistral-sft:{{ lookup('file', 'Dockerfile', rstrip=false) | hash('sha256') }}"
+    flash_candidate_dir: "{{ sft_run_dir }}/export/model"
+    flash_served_id: "xiaobots/flash-sft-{{ sft_run }}"
+
+- name: Check the training release and image against this checkout
+  ansible.builtin.slurp:
+    src: "{{ sft_run_dir }}/release.json"
+  register: flash_release
+
+- name: Validate the current release on the controller
+  ansible.builtin.command:
+    argv: ["{{ ansible_playbook_python }}", -B, "{{ sft_code_dir }}/release.py", "{{ sft_data }}"]
+  delegate_to: localhost
+  become: false
+  register: checked_release
+  changed_when: false
+
+- name: Require the same base revision, trainer and dataset
+  vars:
+    recorded: "{{ flash_release.content | b64decode | from_json }}"
+  ansible.builtin.assert:
+    that:
+      - recorded.model == mistral_model_id
+      - recorded.revision == mistral_revision
+      - recorded.image == sft_image
+      - recorded.dataset == (checked_release.stdout | from_json).summary
+
+- name: Reload and check the adapter and validation history offline
+  ansible.builtin.command:
+    argv: [/bin/bash, "{{ sft_run_dir }}/files/train.sh", verify, "{{ sft_run_dir }}", "{{ sft_image }}", "{{ mistral_model_dir }}"]
+  changed_when: false
+
+- name: Install the native checkpoint converter
+  ansible.builtin.copy:
+    src: merge_flash.py
+    dest: /opt/mistral/merge_flash.py
+    mode: '0644'
+
+- name: Reserve a private directory for the converted model
+  ansible.builtin.file:
+    path: "{{ sft_run_dir }}/export"
+    state: directory
+    owner: mistral
+    group: mistral
+    mode: '0700'
+
+- name: Identify the isolated training account
+  ansible.builtin.getent:
+    database: passwd
+    key: mistral
+
+- name: Apply only verified adapter projections to a copy of the native weights
+  ansible.builtin.command:
+    argv:
+      - docker
+      - run
+      - --rm
+      - --pull=never
+      - --network=none
+      - --security-opt=no-new-privileges
+      - "--user={{ ansible_facts.getent_passwd.mistral[1] }}:{{ ansible_facts.getent_passwd.mistral[2] }}"
+      - -e
+      - OMP_NUM_THREADS=16
+      - -v
+      - "/opt/mistral/merge_flash.py:/merge_flash.py:ro"
+      - -v
+      - "{{ mistral_model_dir }}:/model:ro"
+      - -v
+      - "{{ sft_run_dir }}/output/checkpoints:/checkpoints:ro"
+      - -v
+      - "{{ sft_run_dir }}/export:/export"
+      - "{{ sft_image }}"
+      - /opt/venv/bin/python
+      - -B
+      - /merge_flash.py
+      - --base
+      - /model
+      - --checkpoint
+      - /checkpoints/epoch_0_step_61/model
+      - --output
+      - /export/model
+      - --run
+      - "{{ sft_run }}"
+    creates: "{{ flash_candidate_dir }}"
+  async: 7200
+  poll: 10
+
+- name: Verify the candidate is bound to this run and adapter
+  ansible.builtin.command:
+    argv:
+      - python3
+      - /opt/mistral/merge_flash.py
+      - --check-only
+      - --output
+      - "{{ flash_candidate_dir }}"
+      - --checkpoint
+      - "{{ sft_run_dir }}/output/checkpoints/epoch_0_step_61/model"
+      - --run
+      - "{{ sft_run }}"
+  changed_when: false

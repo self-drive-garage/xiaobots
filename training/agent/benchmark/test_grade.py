@@ -61,6 +61,22 @@ class GradingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             grade.run_directory("linked")
 
+    def test_interrupted_write_preserves_the_blinding_key_and_removes_temp_file(self):
+        key = self.root / "key.json"
+        grade.write(key, {"original": True})
+        with self.assertRaises(TypeError):
+            grade.write(key, {"partial": "write", "bad": object()})
+        self.assertEqual(grade.read(key), {"original": True})
+        self.assertEqual(list(self.root.iterdir()), [key])
+
+    def test_refuse_symlinked_review_and_key_before_blinding(self):
+        for name in ("review", "key.json"):
+            path = self.root / name
+            path.symlink_to(self.root)
+            with self.assertRaisesRegex(ValueError, "Unsafe"):
+                grade.packets(self.root)
+            path.unlink()
+
     def trial(self):
         write_tasks(self.root)
         (self.root / "runs/fixture/flash").mkdir(parents=True)
@@ -114,6 +130,21 @@ class GradingTest(unittest.TestCase):
         grade.write(path, batch)
         with self.assertRaisesRegex(ValueError, "unfinished"):
             grade.packets(run)
+
+    def test_evaluator_rejects_unresolved_and_linked_submissions_before_execution(self):
+        run = self.trial()
+        contracts = self.source["answers"]
+        config = grade.read(run / "flash-code.json")["configuration"]
+        path = run / "flash/knowledge-01.json"
+        with patch.object(verify_code, "check") as execute:
+            grade.write(path, dict(grade.read(path), status="error"))
+            with self.assertRaisesRegex(ValueError, "Unresolved"):
+                verify_code.evaluate(run, "flash", contracts, config, None)
+            path.unlink()
+            path.symlink_to(run / "flash/knowledge-02.json")
+            with self.assertRaisesRegex(ValueError, "Unsafe"):
+                verify_code.evaluate(run, "flash", contracts, config, None)
+            execute.assert_not_called()
 
     def test_calibration_cannot_be_lost_replaced_or_reused(self):
         run = self.trial()
