@@ -37,7 +37,7 @@ index. It retains a file fingerprint receipt and refuses to replace corrupt
 published files.
 
 Each vLLM replica uses four GPUs, three speculative tokens, text and tool
-calling, and a 65,536-token context. They share a read-only checkpoint and the
+calling, and a 1,048,576-token context. They share a read-only checkpoint and the
 server-generated key in `/etc/mistral/api-key`. All listeners are loopback-only.
 
 | Service | GPUs | Port |

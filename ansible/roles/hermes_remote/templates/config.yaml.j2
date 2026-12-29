@@ -24,6 +24,7 @@ agent:
     {{ mistral_model_id | to_json }}: low
 compression:
   enabled: true
+  prepare_ahead: false
 approvals:
   mode: "off"
 terminal:

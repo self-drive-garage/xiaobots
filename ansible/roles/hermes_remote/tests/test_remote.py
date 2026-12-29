@@ -37,7 +37,8 @@ def render(name):
     return env.from_string((ROLE / "templates" / name).read_text()).render(
         mistral_model_id="mistralai/NemoChonk-Flash-422B-A24B-Preview", mistral_api_port=8000,
         mistral_affinity_header="X-Hermes-Affinity",
-        mistral_context_length=65536, hermes_remote_port=9120,
+        mistral_context_length=YAML().load(ANSIBLE / "group_vars/all.yml")["mistral_context_length"],
+        hermes_remote_port=9120,
         hermes_remote_workspace="/srv/hermes/workspace/xiaobots",
         hermes_remote_repo="/srv/hermes/workspace/xiaobots/repo", ansible_host="gpu.example",
         hermes_remote_root="/srv/hermes", hermes_remote_home="/srv/hermes/state",
@@ -55,7 +56,7 @@ class StateTests(unittest.TestCase):
         path.write_text("# keep this\nproviders:\n  other: {base_url: 'https://other.example/v1'}\ncustom: keep\n"
                         "model: {api_key: stale}\nagent: {max_turns: 8, reasoning_overrides: {old: high}}\n"
                         "custom_providers: [{name: legacy}]\nfallback_model: [{model: stale}]\n"
-                        "compression: {enabled: false, threshold: 0.8}\n"
+                        "compression: {enabled: false, prepare_ahead: true, threshold: 0.8}\n"
                         "approvals: {mode: manual, timeout: 120}\n"
                         "auxiliary: {compression: {enabled: false, provider: old, api_key: stale}}\n")
         database = self.root / "state.db"
@@ -64,6 +65,9 @@ class StateTests(unittest.TestCase):
         self.assertTrue(configure.configure(self.root, patch))
         doc = YAML().load(path)
         self.assertEqual(list(doc["providers"]), ["mistral-flash"])
+        self.assertEqual(doc["model"]["context_length"], 1_048_576)
+        models = doc["providers"]["mistral-flash"]["models"]
+        self.assertEqual(models[doc["model"]["default"]]["context_length"], 1_048_576)
         self.assertEqual(doc["providers"]["mistral-flash"]["session_affinity_header"], "X-Hermes-Affinity")
         self.assertEqual(doc["agent"]["reasoning_overrides"], {doc["model"]["default"]: "low"})
         self.assertEqual(doc["agent"]["max_turns"], 8)
@@ -75,7 +79,7 @@ class StateTests(unittest.TestCase):
         self.assertEqual(doc["auxiliary"]["compression"]["model"], doc["model"]["default"])
         self.assertEqual(doc["custom"], "keep")
         self.assertEqual(doc["sessions"]["orphan_end_grace_s"], 0)
-        self.assertEqual(doc["compression"], {"enabled": True, "threshold": 0.8})
+        self.assertEqual(doc["compression"], {"enabled": True, "prepare_ahead": False, "threshold": 0.8})
         self.assertEqual(doc["approvals"], {"mode": "off", "timeout": 120})
         self.assertEqual(doc["webapp"]["host"], "127.0.0.1")
         self.assertEqual(doc["model"]["base_url"], "http://127.0.0.1:8000/v1")
@@ -253,7 +257,7 @@ class AuthTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify.model(url, self.token, "different-model", 65536)
         with self.assertRaises(ValueError):
-            verify.model(url, self.token, self.model_id, 524288)
+            verify.model(url, self.token, self.model_id, 1_048_576)
 
 
 if __name__ == "__main__":

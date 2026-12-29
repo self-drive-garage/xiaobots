@@ -19,9 +19,10 @@ the same pin. The playbook refuses to replace a checkout at a different revision
 | Desktop connection | **blackwells1 (persistent)** via SSH on `127.0.0.1:19120` |
 | Web shortcut | [marine-robotics](http://127.0.0.1:19120/?profile=marine-robotics) in `~/Applications/Hermes Web.webloc` |
 
-Both remote profiles use the same Mistral 5 Flash model, a 65,536-token context
+Both remote profiles use the same Mistral 5 Flash model, a 1,048,576-token context
 and low reasoning. [The shared profile template](templates/config.yaml.j2)
-enables automatic context compaction and leaves the trigger to Hermes.
+keeps automatic context compaction enabled. With `compression.prepare_ahead`
+set to `false`, Hermes waits for the summary when compaction is due.
 The native provider setting `session_affinity_header`
 sends the conversation ID as `X-Hermes-Affinity` to the loopback router for
 [per-session routing](../../README.md#serving-and-hermes).
