@@ -15,9 +15,9 @@
     that:
       - kimi_weights == 'mxfp4'
       - kimi_offload_gib | string == '0'
-      - kimi_context_length | int <= 131072
+      - kimi_context_length | int <= 524288
       - kimi_hyperflare_image is match('^xiaobots/kimi-hyperflare:[0-9a-f]{64}$')
-    fail_msg: Use Moonshot MXFP4, zero CPU offload and at most 131072 tokens with Hyperflare.
+    fail_msg: Use Moonshot MXFP4, zero CPU offload and at most 524288 tokens with Hyperflare.
   when: kimi_backend == 'hyperflare' and kimi_action != 'stop'
 
 - name: Detect a running review before changing any service files

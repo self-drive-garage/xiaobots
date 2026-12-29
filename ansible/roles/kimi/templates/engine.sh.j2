@@ -13,6 +13,9 @@ exec docker run --rm --init "${options[@]}" \
     -e VLLM_HOST_IP={{ deepseek_node_ip | quote }} -e VLLM_ENGINE_READY_TIMEOUT_S=3600 \
 {% if kimi_backend == 'hyperflare' %}
     -e PYTORCH_ALLOC_CONF=expandable_segments:True \
+{% if kimi_context_length | int > 131072 %}
+    -e VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=128 -e VLLM_USE_DIRECT_DCP_A2A=0 -e VLLM_FLASHINFER_WORKSPACE_BUFFER_SIZE=67108864 \
+{% endif %}
     -e VLLM_PP_LAYER_PARTITION=47,46 -e VLLM_KIMI_K3_GEMM_AR=0 \
 {% endif %}
     -v /srv/kimi/cache:/cache -v {{ kimi_model_dir | quote }}:/model:ro \
@@ -54,8 +57,17 @@ PY
             --master-addr {{ hostvars[kimi_head].deepseek_node_ip }} --master-port 29488 \
             --tensor-parallel-size 8 --pipeline-parallel-size 2 --disable-custom-all-reduce \
 {% if kimi_backend == 'hyperflare' %}
-{# 48 blocks per 512 MiB. Allow three KDA state blocks and a null block alongside the 1024-token pages. #}
-{% set cache_mib = 512 if kimi_context_length | int <= 32768 else (1024 if kimi_context_length | int <= 65536 else 1536) %}
+{# 48 blocks per 512 MiB including three KDA state blocks and a null block.
+   Each attention block holds 1024 tokens, or 4096 with DCP4. #}
+{% set length = kimi_context_length | int %}
+{% if length > 131072 %}
+{% set cache_mib = 768 if length <= 262144 else 1536 %}
+            --decode-context-parallel-size 4 --dcp-comm-backend ag_rs \
+            --attention-config.sparse_mla_force_mqa true --attention-config.sparse_mla_shard_q false \
+            --attention-config.sparse_mla_prefill_workspace_factor 2 \
+{% else %}
+{% set cache_mib = 512 if length <= 32768 else (1024 if length <= 65536 else 1536) %}
+{% endif %}
             --kda-prefill-backend triton --kv-cache-memory-bytes {{ cache_mib * 1048576 }} \
 {% else %}
             --gpu-memory-utilization 0.94 --moe-backend {{ 'cutlass' if kimi_weights == 'nvfp4' else 'marlin' }} \

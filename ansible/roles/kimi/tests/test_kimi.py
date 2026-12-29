@@ -141,15 +141,29 @@ class SessionTest(unittest.TestCase):
                     self.assertIn("PYTORCH_ALLOC_CONF=expandable_segments:True", args)
                     self.assertIn("--max-model-len 131072", inner)
                     self.assertIn("--kv-cache-memory-bytes 1610612736", inner)
-                    for length, size in [(32768, 536870912), (65536, 1073741824)]:
-                        self.assertIn(f"--kv-cache-memory-bytes {size}",
-                                      template.render(inputs, kimi_context_length=length))
+                    for length, size in [(32768, 512), (65536, 1024), (131072, 1536),
+                                         (131073, 768), (250000, 768), (262144, 768),
+                                         (262145, 1536), (500000, 1536), (524288, 1536)]:
+                        launch = template.render(inputs, kimi_context_length=length)
+                        self.assertIn(f"--max-model-len {length}", launch)
+                        self.assertIn(f"--kv-cache-memory-bytes {size * 1048576}", launch)
+                        self.assertNotIn("offload", launch)
+                        self.assertIn("--max-num-seqs 1 --max-num-batched-tokens 64", launch)
+                        if length <= 131072:
+                            self.assertNotIn("--decode-context-parallel-size", launch)
+                        else:
+                            self.assertIn("--decode-context-parallel-size 4 --dcp-comm-backend ag_rs", launch)
+                            self.assertIn("--attention-config.sparse_mla_force_mqa true", launch)
+                            self.assertIn("--attention-config.sparse_mla_shard_q false", launch)
+                            self.assertIn("VLLM_USE_DIRECT_DCP_A2A=0", launch)
+                            self.assertIn("--kda-prefill-backend triton", launch)
                     self.assertIn("--kda-prefill-backend triton", inner)
                     self.assertNotIn("--gpu-memory-utilization", inner)
                     self.assertIn("python3 /opt/hyperflare/probe.py", inner)
                     self.assertNotIn("offload", inner)
                     self.assertNotIn("--moe-backend", inner)
                 else:
+                    self.assertNotIn("--decode-context-parallel-size", inner)
                     self.assertIn(f"--moe-backend {backend}", inner)
                     self.assertIn("--cpu-offload-params w13_weight w2_weight", inner)
                 self.assertEqual("--host 127.0.0.1 --port 8001" in inner, rank == 0)

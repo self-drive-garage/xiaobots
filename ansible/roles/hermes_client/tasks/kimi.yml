@@ -8,7 +8,7 @@
       - hermes_client_credential_path is match('^/[A-Za-z0-9_./-]+$')
       - 1024 <= kimi_api_port | int <= 65535
       # Hermes Agent rejects local models below 64,000 tokens before sending a request.
-      - 64000 <= kimi_context_length | int <= 131072
+      - 64000 <= kimi_context_length | int <= 524288
       - hermes_kimi_profiles | type_debug == 'list' and hermes_kimi_profiles | length > 0
       - hermes_kimi_profiles | reject('match', '^[a-z0-9][a-z0-9_-]{0,63}$') | list | length == 0
       - hermes_client_home is not link

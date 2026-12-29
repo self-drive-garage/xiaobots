@@ -36,3 +36,30 @@ def patch(source):
 if __name__ == "__main__":
     model = Path(sys.argv[1]) / "models/kimi_k3/nvidia/model.py"
     model.write_text(patch(model.read_text()))
+
+    backend = Path(sys.argv[1]) / "v1/attention/backends/mla/flashinfer_mla_sparse.py"
+    source = backend.read_text()
+    original = """        from vllm.v1.attention.backends.mla.flashinfer_mla_sparse_sm120 import (
+            FlashInferMLASparseSM120Impl,
+        )
+
+        return FlashInferMLASparseSM120Impl"""
+    if source.count(original) != 1:
+        raise ValueError("Unexpected FlashInfer SM120 backend")
+    source = source.replace(original, "        from sm120_dcp import KimiSM120Impl\n\n        return KimiSM120Impl")
+    compile(source, str(backend), "exec")
+    backend.write_text(source)
+
+    # The upstream gather buffer budgets multiple sequences, 16 full
+    # contexts at 512K. A single request can gather at most one context.
+    dsa = model.with_name("dsa.py")
+    source = dsa.read_text()
+    original = "        self.max_total_seq_len = v32_indexer.get_max_prefill_buffer_size(vllm_config)"
+    if source.count(original) != 1:
+        raise ValueError("Unexpected Kimi indexer workspace")
+    source = source.replace(original, original + """
+        if (vllm_config.scheduler_config.max_num_seqs == 1
+                and vllm_config.parallel_config.decode_context_parallel_size == 4):
+            self.max_total_seq_len = self.max_model_len""")
+    compile(source, str(dsa), "exec")
+    dsa.write_text(source)
