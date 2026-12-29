@@ -21,8 +21,9 @@ the same pin. The playbook refuses to replace a checkout at a different revision
 
 Both remote profiles use the same Mistral 5 Flash model, a 1,048,576-token context
 and low reasoning. [The shared profile template](templates/config.yaml.j2)
-keeps automatic context compaction enabled. With `compression.prepare_ahead`
-set to `false`, Hermes waits for the summary when compaction is due.
+sets `compression.threshold` to `0.80`, so automatic compaction normally starts
+at 838,860 tokens. With `compression.prepare_ahead` set to `false`, Hermes
+waits for the summary when compaction is due.
 The native provider setting `session_affinity_header`
 sends the conversation ID as `X-Hermes-Affinity` to the loopback router for
 [per-session routing](../../README.md#serving-and-hermes).
