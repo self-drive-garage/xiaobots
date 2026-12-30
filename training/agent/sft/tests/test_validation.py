@@ -1,4 +1,4 @@
-"""Exercise staged chats, the NeMo validation hook and final checkpoint checks."""
+"""Exercise staged chats, the NeMo validation hook and retained checkpoint checks."""
 
 import json
 import sys
@@ -67,6 +67,7 @@ class ValidationTest(unittest.TestCase):
         events = Mock()
 
         class FakeRecipe:
+            step_scheduler = SimpleNamespace(step=0)
             metric_logger_valid = events.logger
             log_val_metrics = events.log
             run_train_validation_loop = events.run
@@ -106,26 +107,117 @@ class ValidationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing validation loss"):
             recipe.run_train_validation_loop()
 
-    def final_files(self):
-        adapter = self.root / "epoch_0_step_61/model/adapter_model.safetensors"
-        adapter.parent.mkdir(parents=True)
-        records = [{"step": step, "num_label_tokens": 31666, "val_loss": 1.0}
-                   for step in [-1, 9, 19, 29, 39, 49, 59, 61]]
-        (self.root / "validation.jsonl").write_text(
-            "".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
+        events.reset_mock()
+        recipe.step_scheduler.step = 62
+        recipe.run_train_validation_loop()
+        self.assertEqual(events.mock_calls, [call.run()])
+
+    def write_log(self, name, rows):
+        (self.root / f"{name}.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    def final_files(self, best=309):
+        steps = [-1] + sorted(list(range(9, 310, 10)) + [61, 123, 185, 247])
+        self.assertEqual(check_tokens.STEPS, steps)
+        records = [{"step": step, "num_label_tokens": 31666, "val_loss": 1.0} for step in steps]
+        records[0]["val_loss"] = 0.1  # The baseline is never deployable.
+        records[steps.index(best)]["val_loss"] = 0.5
+        self.write_log("validation", records)
+        self.training = [{"step": step, "epoch": step // 62, "loss": 0.9, "grad_norm": 1.5,
+                          "num_label_tokens": 3314 if step % 62 < 45 else 3313} for step in range(310)]
+        self.write_log("training", self.training)
+        (self.root / "retained.json").write_text(json.dumps({"best": best, "latest": 309}), encoding="utf-8")
+        for step in {best, 309}:
+            model = self.root / f"epoch_{step // 62}_step_{step}" / "model"
+            model.mkdir(parents=True)
+            (model / "adapter_model.safetensors").write_bytes(bytes(1024))
+            (model / "adapter_config.json").write_text("{}", encoding="utf-8")
+        adapter = self.root / f"epoch_{best // 62}_step_{best}/model/adapter_model.safetensors"
         return adapter, records
+
+    @patch.object(check_tokens, "check_adapter")
+    def test_best_is_first_tied_minimum_and_cli_exports_only_its_name(self, reload):
+        best, records = self.final_files(best=123)
+        latest = self.root / "epoch_4_step_309/model/adapter_model.safetensors"
+        records[-1]["val_loss"] = 0.5
+        self.write_log("validation", records)
+        self.assertEqual(check_tokens.verify_run(self.root, 31666), best)
+        self.assertEqual(reload.call_args_list, [call(best, {}), call(latest, {})])
+        with patch.object(sys, "argv", ["check_tokens.py", "--verify-run", str(self.root), "31666"]), \
+                patch("builtins.print") as output:
+            check_tokens.main()
+            output.assert_called_once_with("epoch_1_step_123")
+        latest.rename(latest.with_suffix(".missing"))
+        with self.assertRaisesRegex(ValueError, "LoRA"):
+            check_tokens.verify_run(self.root, 31666)
+
+    @patch.object(check_tokens, "check_adapter")
+    def test_retained_steps_must_match_measurements(self, reload):
+        self.final_files(best=247)
+        manifest = self.root / "retained.json"
+        for bad in ({"best": 309, "latest": 309}, {"best": 247, "latest": 299},
+                    {"best": 247.0, "latest": 309}, {"best": 247, "latest": 309, "other": 9}, None):
+            manifest.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Retained"):
+                check_tokens.verify_run(self.root, 31666)
+        manifest.write_text(json.dumps({"best": 247, "latest": 309}), encoding="utf-8")
+        extra = self.root / "epoch_0_step_9"
+        extra.mkdir()
+        with self.assertRaisesRegex(ValueError, "LoRA"):
+            check_tokens.verify_run(self.root, 31666)
+        extra.rmdir()
+        for path in (manifest, self.root / "training.jsonl", self.root / "validation.jsonl",
+                     self.root / "epoch_3_step_247/model/adapter_model.safetensors"):
+            real = path.rename(path.with_suffix(".backup"))
+            path.symlink_to(real)
+            with self.assertRaisesRegex(ValueError, "symlinked"):
+                check_tokens.verify_run(self.root, 31666)
+            real.replace(path)
+        reload.assert_not_called()
+
+    @patch.object(check_tokens, "check_adapter")
+    def test_training_steps_and_per_epoch_label_counts(self, reload):
+        _, records = self.final_files(best=61)
+        rows = self.training
+        self.write_log("training", rows[:70])
+        self.write_log("validation", [row for row in records if row["step"] <= 69])
+        self.assertEqual(check_tokens.selection(self.root, 69), {"latest": 69, "best": 61})
+        for step in (-1, 68, 69.0, 310):
+            with self.assertRaisesRegex(ValueError, "checkpoint step"):
+                check_tokens.selection(self.root, step)
+        self.write_log("validation", records)
+        with self.assertRaisesRegex(ValueError, "validation steps"):
+            check_tokens.selection(self.root, 69)
+        for bad in (rows[1:], rows[:-1], rows[:62] + rows[61:], rows[::-1]):
+            self.write_log("training", bad)
+            with self.assertRaisesRegex(ValueError, "training steps"):
+                check_tokens.verify_run(self.root, 31666)
+        for change in ({"epoch": 0}, {"loss": float("nan")}, {"grad_norm": float("inf")},
+                       {"num_label_tokens": 3314.0}, {"num_label_tokens": 0}, {"loss": False}):
+            self.write_log("training", rows[:62] + [dict(rows[62], **change)] + rows[63:])
+            with self.assertRaisesRegex(ValueError, "step 62"):
+                check_tokens.verify_run(self.root, 31666)
+        # A repeated or skipped sample can leave the run-wide token sum unchanged.
+        rows[61]["num_label_tokens"] += 1
+        rows[62]["num_label_tokens"] -= 1
+        self.write_log("training", rows[:70])
+        with self.assertRaisesRegex(ValueError, "205451.*epoch 0"):
+            check_tokens.selection(self.root, 69)
+        self.write_log("training", rows)
+        with self.assertRaisesRegex(ValueError, "205451.*epoch 0"):
+            check_tokens.verify_run(self.root, 31666)
+        reload.assert_not_called()
 
     @patch.object(check_tokens, "check_adapter")
     def test_all_measurements_and_adapter_required(self, reload):
         adapter, records = self.final_files()
-        adapter.write_bytes(bytes(1024))
+        adapter.with_name("adapter_config.json").unlink()
         with self.assertRaisesRegex(ValueError, "LoRA"):
             check_tokens.verify_run(self.root, 31666)
         adapter.with_name("adapter_config.json").write_text("{}", encoding="utf-8")
 
         def verify(rows):
-            (self.root / "validation.jsonl").write_text(
-                "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            self.write_log("validation", rows)
             return check_tokens.verify_run(self.root, 31666)
 
         self.assertEqual(verify(records), adapter)
@@ -138,7 +230,7 @@ class ValidationTest(unittest.TestCase):
                 verify(records[:2] + [dict(records[2], **change)] + records[3:])
         with self.assertRaisesRegex(ValueError, "line 1"):
             verify([{}] + records[1:])
-        old = adapter.parent.parent.rename(self.root / "epoch_0_step_60")
+        old = adapter.parent.parent.rename(self.root / "old")
         with self.assertRaisesRegex(ValueError, "LoRA"):
             verify(records)
         adapter.parent.parent.symlink_to(old, target_is_directory=True)
@@ -154,7 +246,6 @@ class ValidationTest(unittest.TestCase):
         target = "model.language_model.layers.0.self_attn.q_proj"
         config = {"peft_type": "LORA", "r": 256, "lora_alpha": 512, "target_modules": [target]}
         adapter.with_name("adapter_config.json").write_text(json.dumps(config), encoding="utf-8")
-        adapter.write_bytes(bytes(1024))
         with self.assertRaisesRegex(ValueError, "reload"):
             check_tokens.verify_run(self.root, 31666)
         a = f"base_model.model.{target}.lora_A.weight"

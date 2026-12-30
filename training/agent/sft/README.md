@@ -43,8 +43,8 @@ heading-controller test demonstrates this check with an in-memory fixture.
 
 | Split | Rows | Groups | Use |
 |---|---:|---:|---|
-| Training | 992 | 320 | One pass, 62 updates of 16 examples |
-| Validation | 166 | 65 | 31,666 supervised tokens at baseline, every ten updates and after update 62 |
+| Training | 992 | 320 | Five passes, 310 updates of 16 examples |
+| Validation | 166 | 65 | 31,666 supervised tokens at baseline, every ten updates and at each epoch end |
 | Test | 167 | 68 | Held out on the controller |
 
 The native Tekken processor renders a low-effort empty thinking block and
@@ -57,7 +57,13 @@ without weighting any examples twice.
 
 The [validation hook](validation_recipe.py) checks the global label count and
 finite loss at baseline and every validation pass. After training, the same
-image checks all eight records and reloads the final rank-256 adapter on CPU.
+image checks 310 training updates and 36 validation records. It reloads the
+latest and lowest-loss rank-256 adapters on CPU.
 It checks the configured tensor pairs, dimensions, finite values and a nonzero
 decoder update. The adapter reload test requires PyTorch and safetensors.
+The [restart state](rank_state.py) preserves each worker’s trainable weights,
+optimizer, schedulers, loaders and RNG. See the [resume procedure](../../../ansible/roles/sft/README.md#resume-an-interrupted-run).
+The [CPU restart test](tests/resume_smoke.py) runs inside the trainer image
+with the recipe in the working directory and the SFT Python files on `PYTHONPATH`.
+It checks data order and the next updates after a mid-epoch save and an epoch boundary.
 Serving compatibility and answer quality require separate evaluation.

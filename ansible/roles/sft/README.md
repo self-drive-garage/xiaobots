@@ -49,26 +49,46 @@ remain unverified until a GPU run completes.
 
 The [validation recipe](../../../training/agent/sft/validation_recipe.py)
 measures the untrained adapter before the first update. It repeats the same
-validation pass after updates 10, 20, 30, 40, 50, 60 and 62. Rank zero records
+validation pass every ten updates and at each epoch boundary. Five epochs
+cover 310 updates with the original six-update learning-rate warmup. Rank zero records
 zero-based steps starting with -1 in `output/checkpoints/validation.jsonl`.
-The play requires all eight finite losses and 31,666 supervised tokens per pass.
+The play requires all 36 finite validation losses and 31,666 supervised tokens per pass.
 
 Each node runs a transient `mistral-sft.service` unit without a training time limit.
 Ansible waits on both units in parallel using at least two forks (the default is five).
-A service cleanup hook
-releases its own resources. The launcher requires idle Hermes on `blackwells1`. Each host records and stops
+The launcher requires idle Hermes on `blackwells1`. Each host records and stops
 its own active Flash replicas.
 The cleanup hook restarts only those replicas, including on a failed run.
 To cancel, stop that unit on **both** machines. Inspect each node's
 `/srv/mistral/runs/<name>/train.log`. Rank zero on `blackwells1` writes
 `output/checkpoints/epoch_*/model/adapter_model.safetensors` and the metrics.
-Optimizer state is omitted. Each run starts from the pinned base.
-The training image reloads the adapter tensors on CPU, checks the exact final
-step and verifies the validation history. Keep this adapter for reproducibility.
+At each validation after training starts, every rank writes its local adapter,
+AdamW moments, schedulers, loaders and RNG state to its own host. Once all
+ranks and the native PEFT export finish, rank zero publishes `retained.json`.
+Both nodes keep the latest save and the save with the lowest validation loss.
+The initial baseline is excluded from selection. A tie keeps the earlier save.
+
+## Resume an interrupted run
+
+Use the same name, checkout, hosts and GPU ordering. Keep both hosts' run
+directories. The restart shards are distributed across both local disks.
+The following command requires a completed save and checks the staged inputs,
+training image, model, release and all sixteen rank files before launch.
+
+```sh
+./run sft.yml -e sft_run=flash-001 -e sft_resume=true
+```
+
+Resume starts at the next update after the latest committed save. Work since
+that save is repeated. An interruption before the first checkpoint needs a new
+run name. The original single-epoch adapter-only runs cannot resume. The full
+run checks all 310 training records, 205,451 supervised tokens in each epoch,
+and the validation history before reloading both retained adapters on CPU.
 
 ## Compare with the original
 
-After a successful run, use the same checkout and run name. The comparison
+After a successful run, use the same checkout and run name. The play exports
+the retained adapter with the lowest validation loss. The comparison
 deploy uses the pinned runtime, a working base on each host, and the original
 training image on blackwells1. It requires an additional 241 GiB for a separate
 private native model there. Schedule deployment when the replicas are idle.

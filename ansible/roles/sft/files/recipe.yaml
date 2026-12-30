@@ -8,8 +8,10 @@ seed: 1234
 step_scheduler:
   global_batch_size: 16
   local_batch_size: 1
-  num_epochs: 1
-  ckpt_every_steps: 62
+  num_epochs: 5
+  ckpt_every_steps: 10
+  save_checkpoint_every_epoch: true
+  preemption_signal: null
   val_every_steps: 10
   validate_on_checkpoint: true
 
@@ -49,7 +51,8 @@ checkpoint:
   checkpoint_dir: /output/checkpoints
   model_save_format: safetensors
   save_consolidated: false
-  save_optimizer: false
+  save_optimizer: true
+  is_async: false
   load_metadata_with_gloo: true
 
 distributed:
@@ -113,5 +116,7 @@ optimizer:
   weight_decay: 0.0
 lr_scheduler:
   lr_decay_style: constant
+  # Preserve the six-update warmup from the original 62-update recipe.
+  lr_warmup_steps: 6
 clip_grad_norm:
   max_norm: 1.0
