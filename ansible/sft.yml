@@ -32,10 +32,11 @@
         that:
           - not ansible_check_mode
           - ansible_play_hosts_all | sort == ['blackwells0', 'blackwells1']
+          - ansible_forks | int >= 2
           - hostvars['localhost'].sft_release is defined
           - sft_model is not defined
           - sft_run is string and sft_run is match('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}\Z')
-        fail_msg: This play trains Mistral only. Omit legacy sft_model, --limit and --check and use a new alphanumeric run name.
+        fail_msg: This play trains Mistral only. Use at least two forks and a new alphanumeric run name. Omit legacy sft_model, --limit and --check.
   roles:
     - mistral_platform
     - mistral_model
