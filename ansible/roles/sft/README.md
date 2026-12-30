@@ -39,8 +39,9 @@ Flash Linear Attention, AdamW, and activation checkpointing. Hybrid sharding
 keeps non-expert parameter gathers within each eight-GPU host. The two hosts
 synchronize adapter gradients and share all 16 expert ranks. The training
 container uses four NCCL socket threads with four sockets per thread to
-parallelize transfers over the inter-host link. It trains rank-16
-LoRA adapters on the decoder and multi-token prediction projections. The
+parallelize transfers over the inter-host link. It trains rank-256
+LoRA adapters on the decoder and multi-token prediction projections.
+Alpha 512 preserves the previous alpha-to-rank ratio of 2. The
 vision tower is omitted. The routed experts are frozen but expand to BF16 at
 load time. The [published measurements](https://docs.nvidia.com/nemo/automodel/model-coverage/vision-language-models/mistralai/NemoChonk-Flash-422B-A24B-Preview)
 use GB300 GPUs. Memory fit and training speed on this two-node PCIe configuration

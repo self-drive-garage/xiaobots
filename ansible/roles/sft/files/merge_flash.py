@@ -19,6 +19,8 @@ ASSETS = SHARDS | {INDEX, "params.json", "tekken.json", "LICENSE.md", "README.md
 RECEIPT = ".flash-merged.json"
 ADAPTER = "adapter_model.safetensors"
 PREFIX = "base_model.model."
+RANK = 256
+ALPHA = 512
 
 # Inverse of NeMo AutoModel 5dafb6a, components/models/nemochonk/state_dict_adapter.py.
 # GDP packs the six projections in this order. Only V, K and beta carry Householder steps.
@@ -64,21 +66,45 @@ def split_gdp(b):
         yield block
 
 
-def updates(tensors, pattern):
+def adapter_digest(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(4 * 1024**2), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def plan_updates(tensors, pattern, shard_for):
+    """Validate names and ranks from the header before copying any base shard."""
+    plan = {f"{PREFIX}{name}": [target + ".weight" for target in targets]
+            for name, targets in projections(pattern)}
+    expected = {f"{name}.lora_{side}.weight" for name in plan for side in "AB"}
+    if len(plan) != 289 or set(tensors.keys()) != expected:
+        raise ValueError("Unexpected LoRA tensor set for Flash")
+    targets = {key for group in plan.values() for key in group}
+    if len(targets) != 489 or set(shard_for.values()) != SHARDS or not targets <= shard_for.keys():
+        raise ValueError("Flash index does not cover every target projection")
+    for name in plan:
+        a, b = [tensors.get_slice(f"{name}.lora_{side}.weight").get_shape() for side in "AB"]
+        if len(a) != 2 or len(b) != 2 or a[0] != RANK or b[1] != RANK:
+            raise ValueError(f"Wrong rank or shape for {name}")
+    return plan
+
+
+def updates(tensors, plan, shard_for, shard):
+    """Read one pair at a time. Fused GDP projections can span multiple shards."""
     import torch
 
-    result = {}
-    for name, targets in projections(pattern):
-        a, b = [tensors.pop(f"{PREFIX}{name}.lora_{side}.weight", None) for side in "AB"]
-        if (a is None or b is None or a.ndim != 2 or b.ndim != 2 or a.size(0) != 16 or b.size(1) != 16
-                or not all(t.is_floating_point() and torch.isfinite(t).all() for t in (a, b))):
-            raise ValueError(f"Missing, malformed or nonfinite LoRA pair for {name}")
+    for name, targets in plan.items():
+        if not any(shard_for[key] == shard for key in targets):
+            continue
+        a, b = [tensors.get_tensor(f"{name}.lora_{side}.weight") for side in "AB"]
+        if not all(t.is_floating_point() and torch.isfinite(t).all() for t in (a, b)):
+            raise ValueError(f"Invalid LoRA values for {name}")
         blocks = split_gdp(b) if len(targets) > 1 else [b]
         for target, block in zip(targets, blocks, strict=True):
-            result[target + ".weight"] = (a.float(), block.float())
-    if tensors or len(result) != 489:
-        raise ValueError("Unexpected LoRA tensor set for Flash")
-    return result
+            if shard_for[target] == shard:
+                yield target, (a.float(), block.float())
 
 
 def patch_shard(path, changes):
@@ -89,7 +115,7 @@ def patch_shard(path, changes):
     with path.open("r+b") as stream:
         length, = struct.unpack("<Q", stream.read(8))
         header = json.loads(stream.read(length))
-        for name, (a, b) in changes.items():
+        for name, (a, b) in changes:
             entry = header[name]
             start, end = entry["data_offsets"]
             rows, cols = b.size(0), a.size(1)
@@ -103,7 +129,7 @@ def patch_shard(path, changes):
                 offset = stream.tell()
                 raw = bytearray(stream.read(size))
                 weight = torch.frombuffer(raw, dtype=torch.bfloat16).view(-1, cols)
-                merged = torch.addmm(weight.float(), block, a, alpha=32 / 16).bfloat16()
+                merged = torch.addmm(weight.float(), block, a, alpha=ALPHA / RANK).bfloat16()
                 if not torch.isfinite(merged).all():
                     raise ValueError(f"Nonfinite merged projection for {name}")
                 changed += (merged != weight).sum().item()
@@ -136,17 +162,18 @@ def check(output, checkpoint=None, run=None):
             or {entry.name for entry in output.iterdir()} != ASSETS | {RECEIPT}):
         raise ValueError("Unexpected merged model layout")
     state = json.loads(receipt.read_text())
-    if (state["manifest_sha256"] != MANIFEST or state["verified"] != fingerprints(output)
+    if (state.get("rank") != RANK or state.get("alpha") != ALPHA
+            or state["manifest_sha256"] != MANIFEST or state["verified"] != fingerprints(output)
             or state["changed_elements"] <= 0 or (run is not None and state["run"] != run)):
         raise ValueError("Merged Flash receipt does not match this model or run")
-    if checkpoint and hashlib.sha256((checkpoint / ADAPTER).read_bytes()).hexdigest() != state["adapter_sha256"]:
+    if checkpoint and adapter_digest(checkpoint / ADAPTER) != state["adapter_sha256"]:
         raise ValueError("Different adapter from the one used to build this model")
     return state
 
 
 def merge(base, checkpoint, output, run=None):
     import torch
-    from safetensors.torch import load
+    from safetensors import safe_open
 
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
@@ -161,31 +188,28 @@ def merge(base, checkpoint, output, run=None):
     if shutil.disk_usage(output.parent).free < sum(v[1] for v in receipt["verified"].values()):
         raise ValueError("Insufficient free space for a separate Flash checkpoint")
     config = json.loads((checkpoint / "adapter_config.json").read_text())
-    if (config["peft_type"] != "LORA" or config["r"] != 16 or config["lora_alpha"] != 32
+    if (config["peft_type"] != "LORA" or config["r"] != RANK or config["lora_alpha"] != ALPHA
             or config.get("use_dora") or config.get("use_rslora") or config.get("modules_to_save")
             or config.get("rank_pattern") or config.get("alpha_pattern") or config.get("bias") != "none"):
-        raise ValueError("Expected the pinned rank-16, alpha-32 Flash LoRA")
-    raw = (checkpoint / ADAPTER).read_bytes()
-    digest = hashlib.sha256(raw).hexdigest()
+        raise ValueError(f"Expected the pinned rank-{RANK}, alpha-{ALPHA} Flash LoRA")
+    digest = adapter_digest(checkpoint / ADAPTER)
     torch.set_num_threads(min(8, torch.get_num_threads()))
     pattern = json.loads((base / "params.json").read_text())["hybrid_layer_pattern"]
-    changes = updates(load(raw), pattern)
     shard_for = json.loads((base / INDEX).read_text())["weight_map"]
-    if set(shard_for.values()) != SHARDS or not changes.keys() <= shard_for.keys():
-        raise ValueError("Flash index does not cover every target projection")
-
-    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".merge-") as tmp:
+    with (safe_open(checkpoint / ADAPTER, framework="pt", device="cpu", backend="pread") as tensors,
+          tempfile.TemporaryDirectory(dir=output.parent, prefix=".merge-") as tmp):
+        plan = plan_updates(tensors, pattern, shard_for)
         stage = Path(tmp)
         changed = 0
         for name in sorted(ASSETS):
             dest = stage / name
             shutil.copyfile(base / name, dest)
             if name in SHARDS:
-                changed += patch_shard(dest, {k: pair for k, pair in changes.items() if shard_for[k] == name})
+                changed += patch_shard(dest, updates(tensors, plan, shard_for, name))
                 print(f"Verified {name}", flush=True)
         if not changed or fingerprints(base) != receipt["verified"]:
             raise ValueError("No effective LoRA updates or the base changed during export")
-        state = dict(manifest_sha256=MANIFEST, adapter_sha256=digest, run=run,
+        state = dict(manifest_sha256=MANIFEST, adapter_sha256=digest, run=run, rank=RANK, alpha=ALPHA,
                      changed_elements=changed, verified=fingerprints(stage))
         (stage / RECEIPT).write_text(json.dumps(state, sort_keys=True))
         check(stage, checkpoint, run)

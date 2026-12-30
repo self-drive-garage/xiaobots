@@ -152,24 +152,27 @@ class ValidationTest(unittest.TestCase):
 
         adapter, _ = self.final_files()
         target = "model.language_model.layers.0.self_attn.q_proj"
-        config = {"peft_type": "LORA", "r": 16, "lora_alpha": 32, "target_modules": [target]}
+        config = {"peft_type": "LORA", "r": 256, "lora_alpha": 512, "target_modules": [target]}
         adapter.with_name("adapter_config.json").write_text(json.dumps(config), encoding="utf-8")
         adapter.write_bytes(bytes(1024))
         with self.assertRaisesRegex(ValueError, "reload"):
             check_tokens.verify_run(self.root, 31666)
         a = f"base_model.model.{target}.lora_A.weight"
         b = f"base_model.model.{target}.lora_B.weight"
-        weights = {a: torch.ones(16, 32), b: torch.ones(24, 16)}
+        weights = {a: torch.ones(256, 32), b: torch.zeros(65, 256)}
+        weights[b][-1, -1] = 1  # Exercise the second block of the CPU update check.
         save_file(weights, adapter)
         self.assertEqual(check_tokens.verify_run(self.root, 31666), adapter)
-        with self.assertRaisesRegex(ValueError, "configuration"):
-            check_tokens.check_adapter(adapter, dict(config, r=8))
+        for metadata in (dict(config, r=16), dict(config, lora_alpha=32), dict(config, r=16, lora_alpha=32)):
+            with self.assertRaisesRegex(ValueError, "configuration"):
+                check_tokens.check_adapter(adapter, metadata)
         for invalid in (
             {a: weights[a]},
-            {a: weights[a], b: torch.ones(24, 8)},
-            {a: weights[a], b: torch.full((24, 16), float("nan"))},
-            {a: weights[a], b: torch.zeros(24, 16)},
-            {a: weights[a], b: torch.tensor([[1.0, -1.0] * 8])},
+            {a: torch.ones(16, 32), b: torch.ones(24, 16)},
+            {a: weights[a], b: torch.ones(24, 16)},
+            {a: weights[a], b: torch.full_like(weights[b], float("nan"))},
+            {a: weights[a], b: torch.zeros_like(weights[b])},
+            {a: weights[a], b: torch.tensor([[1.0, -1.0] * 128])},
         ):
             save_file(invalid, adapter)
             with self.assertRaisesRegex(ValueError, "LoRA"):
