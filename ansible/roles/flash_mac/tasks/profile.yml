@@ -1,0 +1,13 @@
+---
+- name: "{{ profile_action | capitalize }} the isolated mistral-flash-local profile without switching Hermes"
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ role_path }}/files/profile.py"
+      - "{{ ansible_facts.env.HOME }}/.hermes"
+      - "--{{ profile_action }}"
+    stdin: "{{ lookup('ansible.builtin.template', 'config.yaml.j2') }}"
+    stdin_add_newline: false
+  check_mode: false
+  register: flash_mac_profile
+  changed_when: profile_action == 'install' and flash_mac_profile.stdout == 'changed'

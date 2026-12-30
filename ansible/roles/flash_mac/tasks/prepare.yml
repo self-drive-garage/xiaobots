@@ -1,0 +1,29 @@
+---
+- name: Fetch the checksum-pinned DwarfStar source
+  ansible.builtin.get_url:
+    url: "https://codeload.github.com/antirez/ds4/tar.gz/{{ flash_mac_revision }}"
+    dest: "{{ flash_mac_source }}.tar.gz"
+    checksum: "sha256:{{ flash_mac_archive_sha256 }}"
+    use_netrc: false
+    mode: "0600"
+
+- name: Extract the Mac runtime with the system tar
+  ansible.builtin.command:
+    argv: [/usr/bin/tar, -xzf, "{{ flash_mac_source }}.tar.gz", -C, "{{ flash_mac_root }}"]
+    creates: "{{ flash_mac_source }}/Makefile"
+
+- name: Build the Metal HTTP server with Apple Command Line Tools
+  ansible.builtin.command:
+    argv: [/usr/bin/make, -j4, ds4-server]
+    chdir: "{{ flash_mac_source }}"
+    creates: "{{ flash_mac_source }}/ds4-server"
+
+- name: Resume and verify the pinned 133.75 GiB Flash weights
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - -B
+      - "{{ role_path }}/files/weights.py"
+      - "{{ flash_mac_root }}"
+  register: flash_mac_gguf
+  changed_when: flash_mac_gguf.rc == 0 and (flash_mac_gguf.stdout | from_json).changed
