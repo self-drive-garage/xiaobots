@@ -1,12 +1,12 @@
 #!/bin/bash
-# Both hosts run the same command in separate, bounded transient systemd units.
+# Both hosts run the same command in separate transient systemd units.
 set -euo pipefail
 umask 077
 lock=/run/mistral-training.lock
 units=(mistral-inference@0.service mistral-inference@1.service)
 active=()
 if [[ $1 == release ]]; then
-    # ExecStopPost runs after failure, timeout, cancellation and success.
+    # ExecStopPost runs after failure, cancellation and success.
     [[ -n ${INVOCATION_ID:-} && -f $lock/owner && $(<"$lock/owner") == "$INVOCATION_ID" ]] || exit 0
     if [[ -s $lock/container ]]; then
         cid=$(<"$lock/container")

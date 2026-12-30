@@ -9,7 +9,6 @@
       - --unit=mistral-sft
       - --wait
       - --collect
-      - --property=RuntimeMaxSec=23h
       - --property=TimeoutStopSec=180
       - "--property=ExecStopPost=/bin/bash {{ sft_run_dir }}/files/train.sh release"
       - /bin/bash
@@ -21,17 +20,6 @@
       - "{{ 0 if inventory_hostname == 'blackwells1' else 1 }}"
       - "{{ hostvars['blackwells1'].sft_ip }}"
       - "{{ sft_master_port }}"
-  async: 86400
-  poll: 0
-  register: sft_job
-
-- name: Wait for both training processes
-  ansible.builtin.async_status:
-    jid: "{{ sft_job.ansible_job_id }}"
-  register: sft_status
-  until: sft_status.finished
-  retries: 2880
-  delay: 30
 
 - name: Verify the adapter and full validation trajectory on rank zero
   ansible.builtin.command:

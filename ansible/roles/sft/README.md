@@ -52,7 +52,9 @@ validation pass after updates 10, 20, 30, 40, 50, 60 and 62. Rank zero records
 zero-based steps starting with -1 in `output/checkpoints/validation.jsonl`.
 The play requires all eight finite losses and 31,666 supervised tokens per pass.
 
-Each node runs a bounded `mistral-sft.service` unit. A service cleanup hook
+Each node runs a transient `mistral-sft.service` unit without a training time limit.
+Ansible waits on both units in parallel using at least two forks (the default is five).
+A service cleanup hook
 releases its own resources. The launcher requires idle Hermes on `blackwells1`. Each host records and stops
 its own active Flash replicas.
 The cleanup hook restarts only those replicas, including on a failed run.
