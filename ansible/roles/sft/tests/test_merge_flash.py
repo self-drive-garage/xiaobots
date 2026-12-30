@@ -48,13 +48,13 @@ class Adapter(unittest.TestCase):
     def test_chunked_projection_and_rejected_shapes(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "weights.safetensors"
-            a = torch.arange(48).float().view(16, 3)
-            b = torch.arange(1025 * 16).float().view(1025, 16) % 13
+            a = torch.arange(256 * 3).float().view(256, 3)
+            b = torch.arange(1025 * 256).float().view(1025, 256) % 13
             base = torch.ones(1025, 3, dtype=torch.bfloat16)
             save_file({"proj": base}, path)
             with self.assertRaisesRegex(ValueError, "Unexpected base tensor"):
-                flash.patch_shard(path, {"proj": (a, b[:-1])})
-            flash.patch_shard(path, {"proj": (a, b)})
+                flash.patch_shard(path, [("proj", (a, b[:-1]))])
+            flash.patch_shard(path, [("proj", (a, b))])
             self.assertTrue(torch.equal(load_file(path)["proj"], (base.float() + 2 * (b @ a)).bfloat16()))
 
     def test_end_to_end(self):
@@ -70,8 +70,8 @@ class Adapter(unittest.TestCase):
                     widths = [width for _, width in flash.GDP] if len(targets) > 1 else [3]
                     for target, width in zip(targets, widths, strict=True):
                         weights[target + ".weight"] = torch.ones(width, 2, dtype=torch.bfloat16)
-                    adapter[flash.PREFIX + source + ".lora_A.weight"] = torch.ones(16, 2)
-                    adapter[flash.PREFIX + source + ".lora_B.weight"] = torch.full((sum(widths), 16), 1. / 16)
+                    adapter[flash.PREFIX + source + ".lora_A.weight"] = torch.ones(256, 2)
+                    adapter[flash.PREFIX + source + ".lora_B.weight"] = torch.full((sum(widths), 256), 1. / 256)
                 frozen = "layers.5.experts.0.w1.weight"
                 weights[frozen] = torch.tensor([17, 8], dtype=torch.uint8)
                 index = {}
@@ -85,11 +85,19 @@ class Adapter(unittest.TestCase):
                 (base / "params.json").write_text(json.dumps({"hybrid_layer_pattern": PATTERN}))
                 info = dict(manifest_sha256=flash.MANIFEST, verified=flash.fingerprints(base))
                 (base / ".mistral-complete.json").write_text(json.dumps(info))
-                (checkpoint / "adapter_config.json").write_text(json.dumps(
-                    dict(peft_type="LORA", r=16, lora_alpha=32, bias="none")))
+                config = checkpoint / "adapter_config.json"
+                for rank, alpha in [(16, 32), (256, 32)]:
+                    config.write_text(json.dumps(dict(peft_type="LORA", r=rank, lora_alpha=alpha, bias="none")))
+                    with self.assertRaisesRegex(ValueError, "rank-256, alpha-512"):
+                        flash.merge(base, checkpoint, output)
+                config.write_text(json.dumps(dict(peft_type="LORA", r=256, lora_alpha=512, bias="none")))
                 save_file(adapter, checkpoint / flash.ADAPTER)
-                flash.merge(base, checkpoint, output, "run-1")
-                state = flash.check(output, checkpoint, "run-1")
+                expected_hash = hashlib.sha256((checkpoint / flash.ADAPTER).read_bytes()).hexdigest()
+                with patch.object(Path, "read_bytes", side_effect=AssertionError("whole-file adapter read")):
+                    flash.merge(base, checkpoint, output, "run-1")
+                    state = flash.check(output, checkpoint, "run-1")
+                self.assertEqual(state["adapter_sha256"], expected_hash)
+                self.assertEqual((state["rank"], state["alpha"]), (256, 512))
                 self.assertEqual(state["changed_elements"], sum(t.numel() for k, t in weights.items() if k != frozen))
                 for shard in flash.SHARDS:
                     for k, value in load_file(output / shard).items():
@@ -110,8 +118,16 @@ class Adapter(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Unexpected LoRA"):
                     flash.merge(base, checkpoint, root / "invalid")
                 self.assertFalse((root / "invalid").exists())
-                with self.assertRaisesRegex(ValueError, "Missing"):
-                    flash.updates({}, PATTERN)
+                del adapter["unknown"]
+                key = next(iter(adapter))
+                adapter[key] = adapter[key][:16].clone()
+                save_file(adapter, checkpoint / flash.ADAPTER)
+                with self.assertRaisesRegex(ValueError, "Wrong rank"):
+                    flash.merge(base, checkpoint, root / "invalid")
+                del adapter[key]
+                save_file(adapter, checkpoint / flash.ADAPTER)
+                with self.assertRaisesRegex(ValueError, "Unexpected LoRA"):
+                    flash.merge(base, checkpoint, root / "invalid")
 
 
 if __name__ == "__main__":

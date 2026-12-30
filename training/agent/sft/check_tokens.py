@@ -96,7 +96,7 @@ def check_adapter(path, config):
 
     targets = config.get("target_modules")
     if (
-        config.get("peft_type") != "LORA" or config.get("r") != 16 or config.get("lora_alpha") != 32
+        config.get("peft_type") != "LORA" or config.get("r") != 256 or config.get("lora_alpha") != 512
         or config.get("use_dora") or config.get("modules_to_save") or config.get("target_parameters")
         or not isinstance(targets, list) or not targets
         or any(not isinstance(t, str) or not t.startswith(("model.language_model.", "mtp."))

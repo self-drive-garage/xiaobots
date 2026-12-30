@@ -57,7 +57,7 @@ without weighting any examples twice.
 
 The [validation hook](validation_recipe.py) checks the global label count and
 finite loss at baseline and every validation pass. After training, the same
-image checks all eight records and reloads the final rank-16 adapter on CPU.
+image checks all eight records and reloads the final rank-256 adapter on CPU.
 It checks the configured tensor pairs, dimensions, finite values and a nonzero
 decoder update. The adapter reload test requires PyTorch and safetensors.
 Serving compatibility and answer quality require separate evaluation.
