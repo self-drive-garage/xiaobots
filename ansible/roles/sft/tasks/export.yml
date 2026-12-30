@@ -31,7 +31,17 @@
 - name: Reload and check the adapter and validation history offline
   ansible.builtin.command:
     argv: [/bin/bash, "{{ sft_run_dir }}/files/train.sh", verify, "{{ sft_run_dir }}", "{{ sft_image }}", "{{ mistral_model_dir }}"]
+  register: flash_verified
   changed_when: false
+
+- name: Require an identified best checkpoint before export
+  ansible.builtin.assert:
+    that:
+      - flash_verified.stdout_lines[-1] is match('^epoch_[0-4]_step_[0-9]{1,3}$')
+
+- name: Select the lowest validation loss across all five epochs
+  ansible.builtin.set_fact:
+    flash_best: "{{ flash_verified.stdout_lines[-1] }}"
 
 - name: Install the native checkpoint converter
   ansible.builtin.copy:
@@ -79,7 +89,7 @@
       - --base
       - /model
       - --checkpoint
-      - /checkpoints/epoch_0_step_61/model
+      - "/checkpoints/{{ flash_best }}/model"
       - --output
       - /export/model
       - --run
@@ -97,7 +107,7 @@
       - --output
       - "{{ flash_candidate_dir }}"
       - --checkpoint
-      - "{{ sft_run_dir }}/output/checkpoints/epoch_0_step_61/model"
+      - "{{ sft_run_dir }}/output/checkpoints/{{ flash_best }}/model"
       - --run
       - "{{ sft_run }}"
   changed_when: false

@@ -9,8 +9,15 @@ DATA = Path("/data")
 ROWS = {"train": 992, "validation": 166}
 SUPERVISED = {"train": 205451, "validation": 31666}
 RANKS = 16
-STEPS = [-1, 9, 19, 29, 39, 49, 59, 61]
+EPOCH_STEPS = ROWS["train"] // RANKS
+TOTAL_STEPS = 5 * EPOCH_STEPS
+# NeMo numbers completed updates from zero. The baseline has no checkpoint.
+STEPS = [-1] + sorted(set(range(9, TOTAL_STEPS, 10)) | set(range(EPOCH_STEPS - 1, TOTAL_STEPS, EPOCH_STEPS)))
 PROMPT = '<s>[MODEL_SETTINGS]{"reasoning_effort": "low"}[/MODEL_SETTINGS][INST]'
+
+
+def checkpoint_name(step):
+    return f"epoch_{step // EPOCH_STEPS}_step_{step}"
 
 
 def read_examples(split):
@@ -128,37 +135,83 @@ def check_adapter(path, config):
         raise ValueError("LoRA checkpoint has no nonzero decoder update")
 
 
-def verify_run(root, expected_tokens):
-    """Check the validation trajectory and final checkpoint in the training image."""
-    check_count("validation", expected_tokens, "for this release")
-    model = root / f"epoch_0_step_{STEPS[-1]}" / "model"
-    adapter = model / "adapter_model.safetensors"
-    config = model / "adapter_config.json"
-    log = root / "validation.jsonl"
-    if (
-        any(path.is_symlink() for path in (root, model.parent, model, adapter, config, log))
-        or not all(path.is_file() for path in (adapter, config, log))
-        or list(root.glob("epoch_*/model/adapter_model.safetensors")) != [adapter]
-    ):
-        raise ValueError("Missing, ambiguous or symlinked LoRA output")
-    steps = []
+def read_log(root, name, steps):
+    log = root / f"{name}.jsonl"
+    if log.is_symlink() or not log.is_file():
+        raise ValueError(f"Missing or symlinked {name} log")
+    rows = []
     with log.open(encoding="utf-8") as stream:
         for line_no, line in enumerate(stream, 1):
             try:
                 row = json.loads(line)
             except json.JSONDecodeError as exc:
-                raise ValueError(f"Invalid validation JSON at line {line_no}") from exc
+                raise ValueError(f"Invalid {name} JSON at line {line_no}") from exc
             if not isinstance(row, dict) or type(row.get("step")) is not int:
-                raise ValueError(f"Invalid validation step at line {line_no}")
-            steps.append(row["step"])
-            check_metrics(row, row["step"])
-    if steps != STEPS:
-        raise ValueError("Missing, repeated or out-of-order validation steps")
-    metadata = json.loads(config.read_text(encoding="utf-8"))
-    if not isinstance(metadata, dict):
-        raise ValueError("Malformed LoRA configuration")
-    check_adapter(adapter, metadata)
-    return adapter
+                raise ValueError(f"Invalid {name} step at line {line_no}")
+            rows.append(row)
+    if [row["step"] for row in rows] != list(steps):
+        raise ValueError(f"Missing, repeated or out-of-order {name} steps")
+    return rows
+
+
+def check_training(root, steps=TOTAL_STEPS):
+    """Check the completed prefix before publication and every epoch total reached."""
+    labels = 0
+    for row in read_log(root, "training", range(steps)):
+        step = row["step"]
+        epoch = step // EPOCH_STEPS
+        if type(row.get("epoch")) is not int or row["epoch"] != epoch:
+            raise ValueError(f"Invalid training epoch at step {step}")
+        for key in ("loss", "grad_norm"):
+            value = row.get(key)
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                raise ValueError(f"Invalid training {key} at step {step}")
+        count = row.get("num_label_tokens")
+        if type(count) is not int or count <= 0:
+            raise ValueError(f"Invalid training label count at step {step}")
+        labels += count
+        if (step + 1) % EPOCH_STEPS == 0:
+            check_count("train", labels, f"in epoch {epoch}")
+            labels = 0
+
+
+def selection(root, step):
+    """Choose the earliest minimum from the validated prefix, excluding the baseline."""
+    if type(step) is not int or step not in STEPS[1:]:
+        raise ValueError("Unexpected checkpoint step")
+    check_training(root, step + 1)
+    validation = read_log(root, "validation", STEPS[:STEPS.index(step) + 1])
+    for row in validation:
+        check_metrics(row, row["step"])
+    best = min(validation[1:], key=lambda row: row["val_loss"])["step"]
+    return {"latest": validation[-1]["step"], "best": best}
+
+
+def verify_run(root, expected_tokens):
+    """Verify all five epochs and return the best validated adapter for export."""
+    check_count("validation", expected_tokens, "for this release")
+    manifest = root / "retained.json"
+    if root.is_symlink() or manifest.is_symlink() or not manifest.is_file():
+        raise ValueError("Missing or symlinked checkpoint manifest")
+    expected = selection(root, TOTAL_STEPS - 1)
+    retained = json.loads(manifest.read_text(encoding="utf-8"))
+    if retained != expected or any(type(v) is not int for v in retained.values()):
+        raise ValueError("Retained checkpoints disagree with validation scores")
+    checkpoints = {root / checkpoint_name(step) for step in expected.values()}
+    if set(root.glob("epoch_*")) != checkpoints:
+        raise ValueError("Missing or unexpected retained LoRA checkpoint")
+    for checkpoint in sorted(checkpoints):
+        model = checkpoint / "model"
+        adapter = model / "adapter_model.safetensors"
+        config = model / "adapter_config.json"
+        if (any(path.is_symlink() for path in (checkpoint, model, adapter, config))
+                or not adapter.is_file() or not config.is_file()):
+            raise ValueError(f"Missing or symlinked LoRA output in {checkpoint.name}")
+        metadata = json.loads(config.read_text(encoding="utf-8"))
+        if not isinstance(metadata, dict):
+            raise ValueError("Malformed LoRA configuration")
+        check_adapter(adapter, metadata)
+    return root / checkpoint_name(expected["best"]) / "model" / "adapter_model.safetensors"
 
 
 def main():
@@ -167,7 +220,7 @@ def main():
     args = parser.parse_args()
     if args.verify_run:
         root, expected = args.verify_run
-        print(verify_run(Path(root), int(expected)))
+        print(verify_run(Path(root), int(expected)).parent.parent.name)
         return
 
     import torch

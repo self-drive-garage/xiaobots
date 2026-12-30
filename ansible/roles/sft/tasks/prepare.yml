@@ -43,15 +43,8 @@
     - recipe.yaml
     - "{{ sft_code_dir }}/check_tokens.py"
     - "{{ sft_code_dir }}/validation_recipe.py"
+    - "{{ sft_code_dir }}/rank_state.py"
     - train.sh
-
-- name: Save provenance without private example text
-  ansible.builtin.copy:
-    dest: "{{ sft_run_dir }}/release.json"
-    mode: "0600"
-    content: >-
-      {{ dict(model=mistral_model_id, revision=mistral_revision, image=sft_image,
-              dataset=(hostvars['localhost'].sft_release.stdout | from_json).summary) | to_nice_json }}
 
 - name: Stage the checked examples from the controller
   block:
@@ -109,6 +102,20 @@
   async: 10800
   poll: 20
   changed_when: true
+
+- name: Identify the installed training image on this host
+  ansible.builtin.command: "docker image inspect --format {% raw %}{{.Id}}{% endraw %} {{ sft_image }}"
+  register: sft_installed_image
+  changed_when: false
+
+- name: Save provenance without private example text
+  ansible.builtin.copy:
+    dest: "{{ sft_run_dir }}/release.json"
+    mode: "0600"
+    content: >-
+      {{ dict(model=mistral_model_id, revision=mistral_revision, image=sft_image,
+              image_id=sft_installed_image.stdout,
+              dataset=(hostvars['localhost'].sft_release.stdout | from_json).summary) | to_nice_json }}
 
 - name: Check assistant loss masks and reject truncation before pausing inference
   ansible.builtin.command:

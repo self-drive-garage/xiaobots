@@ -50,7 +50,8 @@ fi
 if [[ $action == check ]]; then
     exec docker run "${args[@]}" --network=none "$image" /sft/check_tokens.py
 fi
-[[ $action == train && $# == 7 && -n ${INVOCATION_ID:-} ]]
+[[ $action == train && $# == 8 && -n ${INVOCATION_ID:-} ]]
+[[ $8 == fresh || $8 == resume ]]
 rank=$5
 master=$6
 port=$7
@@ -102,7 +103,7 @@ done
 exec docker run "${args[@]}" --name mistral-sft --cidfile "$lock/container" \
     --network=host --device nvidia.com/gpu=all --shm-size=64g --ulimit memlock=-1:-1 \
     --env-file /etc/mistral/nccl.env -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
-    -e NCCL_SOCKET_NTHREADS=4 -e NCCL_NSOCKS_PERTHREAD=4 \
+    -e NCCL_SOCKET_NTHREADS=4 -e NCCL_NSOCKS_PERTHREAD=4 -e FLASH_START="$8" \
     -v "$run/output:/output" "$image" -m torch.distributed.run \
     --nnodes=2 --nproc-per-node=8 --node-rank="$rank" --master-addr="$master" \
     --master-port="$port" --rdzv-conf=timeout=600 --max-restarts=0 \

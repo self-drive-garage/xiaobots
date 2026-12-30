@@ -1,0 +1,111 @@
+---
+- name: Resolve the training interface on each host
+  ansible.builtin.command:
+    argv: [ip, -j, -4, address, show, dev, "{{ mistral_interface }}", scope, global]
+  changed_when: false
+  register: sft_address
+
+- name: Record the address for the two-node launch
+  ansible.builtin.set_fact:
+    sft_ip: "{{ (sft_address.stdout | from_json | first).addr_info[0].local }}"
+    sft_image: "xiaobots/mistral-sft:{{ lookup('file', 'Dockerfile', rstrip=false) | hash('sha256') }}"
+
+- name: Verify the pinned model offline
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -B, "{{ mistral_install_dir }}/download_model.py", --model-dir, "{{ mistral_model_dir }}", --check-only]
+  changed_when: false
+  register: sft_model_receipt
+  failed_when: sft_model_receipt.rc != 0 or (sft_model_receipt.stdout | from_json).revision != mistral_revision
+
+- name: Identify the installed training image on this host
+  ansible.builtin.command: "docker image inspect --format {% raw %}{{.Id}}{% endraw %} {{ sft_image }}"
+  register: sft_installed_image
+  changed_when: false
+
+- name: Reject missing or redirected run directories
+  ansible.builtin.stat:
+    path: "{{ sft_run_dir }}{{ item }}"
+    get_checksum: false
+    get_mime: false
+  loop: ["", /files, /data, /output, /output/checkpoints]
+  register: sft_directory
+  failed_when: not (sft_directory.stat.isdir | default(false))
+
+- name: Check the staged trainer against the controller
+  ansible.builtin.stat:
+    path: "{{ sft_run_dir }}/files/{{ item | basename }}"
+    checksum_algorithm: sha256
+  loop:
+    - Dockerfile
+    - recipe.yaml
+    - "{{ sft_code_dir }}/check_tokens.py"
+    - "{{ sft_code_dir }}/validation_recipe.py"
+    - "{{ sft_code_dir }}/rank_state.py"
+    - train.sh
+  register: sft_trainer_file
+  failed_when: sft_trainer_file.stat.checksum | default('') != lookup('file', item, rstrip=false) | hash('sha256')
+
+- name: Verify the staged messages against the approved release
+  ansible.builtin.stat:
+    path: "{{ sft_run_dir }}/data/{{ item }}.jsonl"
+    checksum_algorithm: sha256
+  loop: [train, validation]
+  register: sft_data_file
+  failed_when: sft_data_file.stat.checksum | default('') != (hostvars['localhost'].sft_release.stdout | from_json).summary.staged_sha256[item]
+
+- name: Verify the original model, image and dataset provenance on each host
+  ansible.builtin.stat:
+    path: "{{ sft_run_dir }}/release.json"
+    checksum_algorithm: sha256
+  vars:
+    expected_release: >-
+      {{ dict(model=mistral_model_id, revision=mistral_revision, image=sft_image,
+              image_id=sft_installed_image.stdout,
+              dataset=(hostvars['localhost'].sft_release.stdout | from_json).summary) | to_nice_json }}
+  register: sft_provenance
+  failed_when: sft_provenance.stat.checksum | default('') != expected_release | hash('sha256')
+
+- name: Check the single checkpoint manifest committed by global rank zero
+  ansible.builtin.stat:
+    path: "{{ sft_run_dir }}/output/checkpoints/retained.json"
+    get_checksum: false
+    get_mime: false
+  when: inventory_hostname == 'blackwells1'
+  register: sft_pointer
+  failed_when: not (sft_pointer.stat.isreg | default(false)) or not (0 < sft_pointer.stat.size <= 4096)
+
+- name: Read the committed checkpoint manifest
+  ansible.builtin.slurp:
+    src: "{{ sft_run_dir }}/output/checkpoints/retained.json"
+  when: inventory_hostname == 'blackwells1'
+  register: sft_manifest
+
+- name: Require an interrupted run with all sixteen local shards present
+  vars:
+    retained: "{{ hostvars['blackwells1'].sft_manifest.content | b64decode | from_json }}"
+    checkpoint: "{{ sft_run_dir }}/output/checkpoints/epoch_{{ retained.latest // 62 }}_step_{{ retained.latest }}"
+    first_rank: "{{ 0 if inventory_hostname == 'blackwells1' else 8 }}"
+  block:
+    - name: Require valid zero-based checkpoint steps with training left to do
+      ansible.builtin.assert:
+        that:
+          - retained is mapping and retained.keys() | sort == ['best', 'latest']
+          - retained.best is integer and retained.latest is integer
+          - 0 <= retained.best <= retained.latest < 309
+
+    - name: Reject a missing or redirected checkpoint directory
+      ansible.builtin.stat:
+        path: "{{ checkpoint }}"
+        get_checksum: false
+        get_mime: false
+      register: sft_checkpoint
+      failed_when: not (sft_checkpoint.stat.isdir | default(false))
+
+    - name: Require a nonempty regular file for each local rank
+      ansible.builtin.stat:
+        path: "{{ checkpoint }}/rank_{{ item }}.pt"
+        get_checksum: false
+        get_mime: false
+      loop: "{{ range(first_rank, first_rank + 8) | list }}"
+      register: sft_rank_file
+      failed_when: not (sft_rank_file.stat.isreg | default(false)) or sft_rank_file.stat.size == 0
