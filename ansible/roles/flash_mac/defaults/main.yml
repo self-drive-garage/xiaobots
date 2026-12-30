@@ -1,0 +1,9 @@
+---
+flash_mac_root: "{{ ansible_facts.env.HOME }}/.local/share/xiaobots/flash-mac"
+flash_mac_workspace: "{{ playbook_dir | dirname | dirname }}"
+flash_mac_port: 18085
+flash_mac_context: 65536
+flash_mac_experts: 640
+flash_mac_revision: "18495dccf94a1f15c5e3442437dcfc01f1649859"
+flash_mac_archive_sha256: "ba0db2120f57812329eeca4f0fce9e0080ecb738a9a3a25c95298de0f1ccde84"
+flash_mac_source: "{{ flash_mac_root }}/ds4-{{ flash_mac_revision }}"

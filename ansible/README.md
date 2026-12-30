@@ -1,4 +1,4 @@
-# Mistral 5 Flash on the Blackwells
+# Mistral 5 Flash on the Blackwells and Apple silicon
 
 Run commands here on the Mac. `./run` sets up the pinned Ansible controller.
 The normal deployment touches `blackwells1` and the Mac. A named
@@ -20,6 +20,7 @@ on a fresh Mac. It checks the revision of an existing installation before procee
 
 | Command | Scope |
 |---|---|
+| [`./run flash-mac.yml`](roles/flash_mac/README.md) | Run Flash locally on an Apple silicon Mac and create the isolated `mistral-flash-local` profile. |
 | `./run inference.yml --tags prepare` | Install host prerequisites and verify or resume the pinned checkpoint. |
 | `./run inference.yml` | Start both replicas and the session router. The startup guard refuses occupied GPUs and port conflicts. |
 | `./run inference.yml --tags verify_router` | Check session assignments with authenticated model catalog requests. |
@@ -91,15 +92,15 @@ It preserves entries outside its managed block. AWS and PDX are unconfigured.
 ## Verification
 
 ```sh
-for play in deploy.yml inference.yml hermes-remote.yml credentials.yml sft.yml; do
+for play in deploy.yml inference.yml hermes-remote.yml credentials.yml sft.yml flash-mac.yml; do
     ./run "$play" --syntax-check || exit 1
 done
-for role in mistral_model hermes_client hermes_remote sft; do
+for role in mistral_model hermes_client hermes_remote sft flash_mac; do
     .venv/bin/python -B -m unittest discover -s "roles/$role/tests" || exit 1
 done
 ssh blackwells1 'systemctl is-active mistral-inference@0 mistral-inference@1 mistral-router hermes-remote'
 ssh blackwells1 'sudo journalctl -u "mistral-inference@*.service" -n 30 --no-pager'
 ```
 
-Deployment checks readiness, model identity, context and authentication without
+The Blackwell deployment checks readiness, model identity, context and authentication without
 generating a completion. Reapplying an unchanged service leaves it running.

@@ -1,0 +1,102 @@
+---
+- name: Require a native Apple Silicon login and valid local server parameters
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.system == 'Darwin'
+      - ansible_facts.architecture in ['arm64', 'aarch64']
+      - ansible_facts.user_uid | int != 0
+      - 1024 <= flash_mac_port | int <= 65535
+      - flash_mac_context | int >= 64000
+      - flash_mac_experts | int > 0
+      - flash_mac_revision is match('^[0-9a-f]{40}$')
+      - flash_mac_archive_sha256 is match('^[0-9a-f]{64}$')
+
+- name: Check profile ownership before downloading the model
+  ansible.builtin.import_tasks: profile.yml
+  vars:
+    profile_action: check
+
+- name: Reject redirected installations
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+    get_mime: false
+  loop:
+    - "{{ flash_mac_root }}"
+    - "{{ flash_mac_source }}"
+    - "{{ flash_mac_source }}.tar.gz"
+    - "{{ flash_mac_source }}/ds4-server"
+  register: flash_path
+  failed_when: flash_path.stat.islnk | default(false)
+
+- name: Create a private directory for the Mac runtime, model and logs
+  ansible.builtin.file:
+    path: "{{ flash_mac_root }}"
+    state: directory
+    mode: "0700"
+
+- name: Install DwarfStar and its pinned Mistral 5 Flash GGUF
+  ansible.builtin.import_tasks: prepare.yml
+  when: not ansible_check_mode
+
+- name: Start or verify the dedicated local Metal service
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - -B
+      - "{{ role_path }}/files/service.py"
+      - "{{ flash_mac_source }}"
+      - "{{ (flash_mac_gguf.stdout | from_json).path }}"
+      - "{{ flash_mac_port }}"
+      - "{{ flash_mac_context }}"
+      - "{{ flash_mac_experts }}"
+  register: flash_mac_service
+  changed_when: flash_mac_service.stdout | trim == 'changed'
+  when: not ansible_check_mode
+
+- name: Verify the loaded Flash model, tools and context on loopback
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ flash_mac_port }}/v1/models"
+    use_proxy: false
+    use_netrc: false
+    follow_redirects: none
+  register: flash_catalog
+  until: flash_catalog.status == 200
+  retries: 5
+  delay: 2
+  failed_when: >-
+    flash_catalog.status != 200 or
+    flash_catalog.json.data[0].id != 'mistral-5-flash' or
+    flash_catalog.json.data[0].context_length != flash_mac_context | int or
+    'tools' not in flash_catalog.json.data[0].supported_parameters
+  when: not ansible_check_mode
+
+- name: Verify a real completion before connecting a newly started server
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ flash_mac_port }}/v1/chat/completions"
+    method: POST
+    use_proxy: false
+    use_netrc: false
+    follow_redirects: none
+    timeout: 240
+    body_format: json
+    body:
+      model: mistral-5-flash
+      messages:
+        - role: user
+          content: Reply with exactly the word ready in lowercase, without punctuation.
+      max_tokens: 32
+      temperature: 0
+      reasoning_effort: low
+      stream: false
+  register: flash_answer
+  failed_when: >-
+    flash_answer.status != 200 or
+    (flash_answer.json.choices[0].message.content | default('', true) | trim | lower) != 'ready'
+  when: not ansible_check_mode and (flash_mac_service.changed or flash_mac_profile.stdout == 'changed')
+
+- name: Add the Mac-only profile
+  ansible.builtin.import_tasks: profile.yml
+  vars:
+    profile_action: install
+  when: not ansible_check_mode

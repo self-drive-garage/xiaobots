@@ -1,0 +1,33 @@
+model:
+  default: mistral-5-flash
+  provider: custom:mistral-flash
+  base_url: http://127.0.0.1:{{ flash_mac_port | int }}/v1
+  api_mode: chat_completions
+  context_length: {{ flash_mac_context | int }}
+providers:
+  mistral-flash:
+    base_url: http://127.0.0.1:{{ flash_mac_port | int }}/v1
+    api_mode: chat_completions
+    default_model: mistral-5-flash
+    models:
+      mistral-5-flash:
+        context_length: {{ flash_mac_context | int }}
+        supports_tools: true
+        supports_vision: false
+        supports_reasoning: true
+        reasoning_efforts: [low, high, max]
+fallback_providers: []
+agent:
+  reasoning_overrides:
+    mistral-5-flash: low
+compression:
+  enabled: true
+  threshold: 0.80
+  prepare_ahead: false
+approvals:
+  mode: manual
+terminal:
+  backend: local
+  cwd: {{ flash_mac_workspace | to_json }}
+sessions:
+  orphan_end_grace_s: 0

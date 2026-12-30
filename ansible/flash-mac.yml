@@ -1,0 +1,13 @@
+---
+- name: Run Mistral 5 Flash on this Mac and add its own local Hermes profile
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: true
+  pre_tasks:
+    - name: Verify the same Hermes pin without selecting a connection or profile
+      ansible.builtin.import_role:
+        name: hermes_client
+        tasks_from: install
+  roles:
+    - flash_mac
