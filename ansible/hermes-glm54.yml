@@ -1,0 +1,43 @@
+---
+# Switch the installed gateway in place. The Desktop connection and profile stay selected.
+- name: Route the existing persistent Hermes profiles to GLM-5.4
+  hosts: blackwells1
+  become: false
+  gather_facts: false
+  any_errors_fatal: true
+  vars_files:
+    - roles/glm54/defaults/main.yml
+  tasks:
+    - ansible.builtin.import_role:
+        name: hermes_remote
+        tasks_from: glm54
+
+- name: Connect Hermes Desktop and check both profiles through the existing tunnel
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: true
+  any_errors_fatal: true
+  vars_files:
+    - roles/glm54/defaults/main.yml
+    - roles/hermes_remote/defaults/main.yml
+  roles:
+    - role: hermes_client
+      hermes_remote_activate: false
+  tasks:
+    - name: Verify Desktop sees GLM and its configured context for new sessions
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ hermes_remote_local_port }}/api/model/info?profile={{ item }}"
+        headers:
+          Authorization: "Bearer {{ hostvars['blackwells1'].hermes_remote_desktop_token.content | b64decode | trim }}"
+        use_proxy: false
+        use_netrc: false
+        follow_redirects: none
+      loop: [default, marine-robotics]
+      register: hermes_glm54_info
+      failed_when: >-
+        hermes_glm54_info.json.model | default('') != glm54_model_id or
+        hermes_glm54_info.json.provider | default('') != 'custom:glm54' or
+        hermes_glm54_info.json.effective_context_length | default(0) | int != glm54_context_length | int
+      no_log: true
+      when: not ansible_check_mode

@@ -20,6 +20,8 @@ on a fresh Mac. It checks the revision of an existing installation before procee
 
 | Command | Scope |
 |---|---|
+| [`./run glm54.yml`](roles/glm54/README.md) | Serve GLM-5.4 on the eight GPUs of blackwells1. |
+| [`./run hermes-glm54.yml`](roles/glm54/README.md) | Connect both installed remote Hermes profiles and Hermes Desktop to GLM-5.4. |
 | [`./run flash-mac.yml`](roles/flash_mac/README.md) | Run Flash locally on an Apple silicon Mac and create the isolated `mistral-flash-local` profile. |
 | `./run inference.yml --tags prepare` | Install host prerequisites and verify or resume the pinned checkpoint. |
 | `./run inference.yml` | Start both replicas and the session router. The startup guard refuses occupied GPUs and port conflicts. |

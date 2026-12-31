@@ -1,0 +1,19 @@
+[Unit]
+Description=Z.ai GLM-5.4 with ModelOpt NVFP4 experts on eight RTX PRO 6000 GPUs
+Requires=docker.service
+After=docker.service network-online.target
+Before=hermes-remote.service
+
+[Service]
+# Launcher {{ glm54_launcher.checksum | default('pending') }}
+# Server {{ glm54_helpers.results[0].checksum | default('pending') }}
+Type=simple
+RuntimeDirectory=glm54
+UMask=0077
+ExecStart=/opt/glm54/serve.sh
+ExecStop=-/usr/bin/xargs -r -a /run/glm54/id /usr/bin/docker stop -t 90
+ExecStopPost=/opt/glm54/serve.sh release
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target

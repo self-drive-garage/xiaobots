@@ -1,0 +1,7 @@
+---
+- name: Serve Z.ai GLM-5.4 on a single Blackwell host
+  hosts: blackwells1
+  become: true
+  gather_facts: false
+  roles:
+    - glm54

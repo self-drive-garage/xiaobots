@@ -1,0 +1,70 @@
+---
+- name: Create root-owned GLM paths
+  ansible.builtin.file:
+    path: "{{ item }}"
+    owner: root
+    group: root
+    mode: '0755'
+    state: directory
+  loop: [/opt/glm54, /srv/glm54, /srv/glm54/model]
+  tags: [snapshot, engine]
+
+- name: Stage the official checkpoint independently of the live GPU service
+  ansible.builtin.import_tasks: snapshot.yml
+  tags: [snapshot]
+
+- name: Prepare the pinned SGLang runtime
+  ansible.builtin.import_tasks: engine.yml
+  tags: [engine]
+
+- name: Install the GLM service definition
+  ansible.builtin.template:
+    src: glm54.service.j2
+    dest: /etc/systemd/system/glm54.service
+    mode: '0644'
+  register: glm54_unit
+
+- name: Activate the GLM endpoint
+  when: not ansible_check_mode
+  block:
+    - name: Start the GLM service and only restart on changed inputs
+      ansible.builtin.systemd_service:
+        name: glm54.service
+        daemon_reload: "{{ glm54_unit.changed }}"
+        state: "{{ 'restarted' if glm54_changed else 'started' }}"
+      vars:
+        glm54_changed: >-
+          {{ glm54_unit.changed or glm54_key.changed or glm54_snapshot.changed }}
+
+    - name: Verify the model identity and require authenticated access
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - /opt/glm54/health.py
+          - "{{ glm54_api_port | int }}"
+          - "{{ glm54_model_id }}"
+          - "{{ glm54_api_key_path }}"
+          - "{{ glm54_context_length | int }}"
+      changed_when: false
+      register: glm54_health
+      until: glm54_health.rc != 1
+      failed_when: glm54_health.rc != 0
+      retries: 240
+      delay: 10
+
+    - name: Check whether this node has the old replica service
+      ansible.builtin.stat:
+        path: /etc/systemd/system/mistral-inference@.service
+      register: glm54_old_service
+
+    - name: Prevent the old replicas reclaiming the same port and GPUs at boot
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        enabled: false
+      loop: [mistral-router.service, mistral-inference@0.service, mistral-inference@1.service]
+      when: glm54_old_service.stat.exists
+
+    - name: Enable the verified GLM endpoint at boot
+      ansible.builtin.systemd_service:
+        name: glm54.service
+        enabled: true

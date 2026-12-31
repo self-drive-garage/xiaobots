@@ -1,0 +1,124 @@
+---
+- name: Require the official block-FP8 checkpoint and the pinned single-node runtime
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname == 'blackwells1'
+      - glm54_model_id == 'GLM-5.4-ModelOpt-NVFP4'
+      - glm54_image is match('^lmsysorg/sglang@sha256:[0-9a-f]{64}$')
+      - glm54_api_key_path == '/etc/glm54/api-key'
+      - 1024 <= glm54_api_port | int <= 65535
+      - 4096 <= glm54_context_length | int <= 1048576
+
+- name: Check GPU model and memory
+  ansible.builtin.command:
+    argv: [nvidia-smi, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"]
+  register: glm54_cards
+  changed_when: false
+  check_mode: false
+  failed_when: >-
+    glm54_cards.rc != 0 or glm54_cards.stdout_lines | length != 8 or
+    glm54_cards.stdout_lines | select('match', '^NVIDIA RTX PRO 6000 Blackwell.*?, 9[5-9][0-9]{3}$') | list | length != 8
+
+- name: Check the local GLM-specific SGLang image
+  ansible.builtin.command:
+    argv: [docker, image, inspect, --format, "{% raw %}{{.Id}}{% endraw %}", "{{ glm54_image }}"]
+  register: glm54_local
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Fetch the amd64 image by digest if missing
+  ansible.builtin.command:
+    argv: [docker, pull, --quiet, "{{ glm54_image }}"]
+  when: glm54_local.rc != 0
+  retries: 3
+  delay: 15
+
+- name: Create isolated GLM service account
+  ansible.builtin.group:
+    name: glm54
+    system: true
+
+- name: Run inference as an unprivileged user
+  ansible.builtin.user:
+    name: glm54
+    group: glm54
+    system: true
+    create_home: false
+    home: /srv/glm54/runtime
+    shell: /usr/sbin/nologin
+
+- name: Separate model files, writable cache and credentials
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    owner: "{{ item.owner }}"
+    group: glm54
+    mode: '0750'
+    state: directory
+  loop:
+    - {path: /srv/glm54/runtime, owner: glm54}
+    - {path: /etc/glm54, owner: root}
+
+- name: Create a separate persistent API credential
+  ansible.builtin.shell: |
+    set -eu
+    umask 077
+    tmp=$(mktemp /etc/glm54/.key.XXXXXXXX)
+    trap 'unlink "$tmp"' EXIT
+    openssl rand -hex 32 > "$tmp"
+    ln "$tmp" "{{ glm54_api_key_path }}"
+  args:
+    creates: "{{ glm54_api_key_path }}"
+  no_log: true
+  register: glm54_key
+
+- name: Restrict access to the service credential
+  ansible.builtin.file:
+    path: "{{ glm54_api_key_path }}"
+    state: file
+    owner: root
+    group: glm54
+    mode: '0640'
+  when: not ansible_check_mode
+
+- name: Install launch and readiness helpers
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/opt/glm54/{{ item }}"
+    mode: '0644'
+  loop: [launch.py, health.py]
+  register: glm54_helpers
+
+- name: Create a minimal Docker build context
+  ansible.builtin.file:
+    path: /opt/glm54/image
+    state: directory
+    mode: '0755'
+
+- name: Stage only the SM120 patch and image recipe
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/opt/glm54/image/{{ item }}"
+    mode: '0644'
+  loop: [Dockerfile, sm120.patch]
+
+- name: Check for this exact SM120 build
+  ansible.builtin.command:
+    argv: [docker, image, inspect, --format, "{% raw %}{{.Id}}{% endraw %}", "{{ glm54_runtime }}"]
+  register: glm54_built
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: Apply only the GLM sparse attention fixes to the pinned image
+  ansible.builtin.command:
+    argv: [docker, build, --network=none, --build-arg, "BASE={{ glm54_image }}", -t, "{{ glm54_runtime }}", /opt/glm54/image]
+  when: glm54_built.rc != 0
+
+- name: Install the single-node launcher
+  ansible.builtin.template:
+    src: serve.sh.j2
+    dest: /opt/glm54/serve.sh
+    mode: '0755'
+    validate: /bin/bash -n %s
+  register: glm54_launcher
