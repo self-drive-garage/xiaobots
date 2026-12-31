@@ -61,19 +61,37 @@ class GLM54Test(unittest.TestCase):
                     snapshot.stage(root)
 
     def test_launcher(self):
-        env = Environment(undefined=StrictUndefined)
+        env = Environment(undefined=StrictUndefined, trim_blocks=True)
         env.filters["quote"] = shlex.quote
         values = YAML().load(ROLE / "defaults/main.yml")
-        script = env.from_string((ROLE / "templates/serve.sh.j2").read_text()).render(
-            **values, glm54_runtime="xiaobots/glm54:test")
-        subprocess.run(["/bin/bash", "-n"], input=script, text=True, check=True)
-        self.assertIn("--host 127.0.0.1 --port 8001", script)
-        self.assertIn("--pp-size 3 --pp-stage-tp-sizes 2 4 2", script)
-        self.assertIn("--quantization modelopt_fp4", script)
-        self.assertIn("--context-length " + str(values["glm54_context_length"]), script)
-        self.assertIn("/srv/glm54/model:/model:ro", script)
-        self.assertNotIn("--api-key", script)
-        self.assertNotIn("--trust-remote-code", script)
+        values.update(glm54_runtime="xiaobots/glm54:test", glm54_interface="ens6f0np0",
+                      glm54_head_ip="192.0.2.1")
+        template = env.from_string((ROLE / "templates/serve.sh.j2").read_text())
+        for rank in (0, 1):
+            script = template.render(**values, glm54_node_rank=rank)
+            subprocess.run(["/bin/bash", "-n"], input=script, text=True, check=True)
+            command = script.split("exec docker run", 1)[1].replace("\\\n", "").strip()
+            self.assertNotIn("\n", command)
+            self.assertIn("--host 127.0.0.1 --port 8001 --served-model-name GLM-5.4-FP8", command)
+            self.assertIn(f"--nnodes 2 --node-rank {rank} --dist-init-addr 192.0.2.1:29490", command)
+            self.assertIn("NCCL_SOCKET_IFNAME==ens6f0np0", command)
+            self.assertIn("--pp-size 3 --pp-stage-tp-sizes 4 8 4", command)
+            self.assertIn("--quantization fp8", command)
+            self.assertNotIn("modelopt", command)
+            self.assertIn("--max-total-tokens 532480", command)
+            self.assertIn("--context-length 524288", command)
+            self.assertIn("/srv/glm54/model:/model:ro", command)
+            self.assertEqual("loop.index.json:/model/model.safetensors.index.json:ro" in command, rank == 1)
+            self.assertNotIn("--api-key", script)
+            self.assertNotIn("--trust-remote-code", script)
+
+    def test_worker_health_is_local_and_does_not_use_the_api_key(self):
+        with patch.object(health.subprocess, "call", return_value=0), patch.object(Path, "exists", return_value=True), \
+             patch.object(health.http.client, "HTTPConnection") as client:
+            for status, rc in [(503, 1), (200, 0)]:
+                client.return_value.getresponse.return_value.status = status
+                self.assertEqual(health.check(8001, "glm", "unused", 524288, "1"), rc)
+                client.return_value.request.assert_called_with("GET", "/health", headers={})
 
     def test_health_rejects_unauthenticated_or_stale_services(self):
         with patch.object(health.subprocess, "call", return_value=0), patch.object(Path, "exists", return_value=True), \

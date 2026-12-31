@@ -1,6 +1,7 @@
 [Unit]
-Description=Z.ai GLM-5.4 with ModelOpt NVFP4 experts on eight RTX PRO 6000 GPUs
+Description=Z.ai GLM-5.4 FP8 pipeline node {{ glm54_node_rank }} of 2
 Requires=docker.service
+Wants=network-online.target
 After=docker.service network-online.target
 Before=hermes-remote.service
 

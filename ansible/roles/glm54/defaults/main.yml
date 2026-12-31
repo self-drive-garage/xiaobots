@@ -1,6 +1,8 @@
 ---
-glm54_model_id: GLM-5.4-ModelOpt-NVFP4
-glm54_context_length: 1048576
+glm54_model_id: GLM-5.4-FP8
+glm54_context_length: 524288
 glm54_api_port: 8001
 glm54_api_key_path: /etc/glm54/api-key
 glm54_image: lmsysorg/sglang@sha256:6c4fadbd01157be28aa5b98fa62254d1f6e403881658bb5bdaba9d96cdaf073d
+glm54_interface: "{{ mistral_interface }}"
+glm54_dist_port: 29490

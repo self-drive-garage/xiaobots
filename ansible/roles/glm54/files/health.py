@@ -6,29 +6,33 @@ import subprocess
 import sys
 
 
-def check(port, model, key_file, context):
+def check(port, model, key_file, context, node_rank="0"):
     if subprocess.call(["systemctl", "is-active", "--quiet", "glm54.service"]):
         return 2
     if not Path("/run/glm54/id").exists():
         return 1
 
-    def models(headers):
+    def get(path, headers):
         client = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
         try:
-            client.request("GET", "/v1/models", headers=headers)
+            client.request("GET", path, headers=headers)
             response = client.getresponse()
             return response.status, response.read()
         finally:
             client.close()
 
-    key = Path(key_file).read_text().strip()
     try:
-        status, _ = models({})
+        if node_rank == "1":
+            # SGLang runs only a local health listener on the follower.
+            status, _ = get("/health", {})
+            return 0 if status == 200 else 1
+        key = Path(key_file).read_text().strip()
+        status, _ = get("/v1/models", {})
         if status == 503:
             return 1
         if status not in (401, 403):
             return 2
-        status, body = models({"Authorization": "Bearer " + key})
+        status, body = get("/v1/models", {"Authorization": "Bearer " + key})
         if status == 503:
             return 1
         if status != 200 or not any(

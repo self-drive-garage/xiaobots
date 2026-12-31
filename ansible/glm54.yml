@@ -1,7 +1,8 @@
 ---
-- name: Serve Z.ai GLM-5.4 on a single Blackwell host
-  hosts: blackwells1
+- name: Serve Z.ai GLM-5.4 across the two Blackwell hosts
+  hosts: blackwells
   become: true
   gather_facts: false
+  any_errors_fatal: true
   roles:
     - glm54

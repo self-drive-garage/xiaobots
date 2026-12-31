@@ -11,9 +11,11 @@
     - snapshot.py
     - checksums.txt
 
-- name: Verify or resume the 142 official FP8 shards and tokenizer
+- name: Verify or resume the official FP8 shards and tokenizer for this host
   ansible.builtin.command:
-    argv: [/usr/bin/python3, /opt/glm54/snapshot.py, /srv/glm54/model]
+    argv: >-
+      {{ ['/usr/bin/python3', '/opt/glm54/snapshot.py', '/srv/glm54/model'] +
+         (['--loop-only'] if inventory_hostname == 'blackwells0' else []) }}
   async: 43200
   poll: 15
   register: glm54_snapshot

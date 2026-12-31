@@ -68,6 +68,8 @@ class StateTests(unittest.TestCase):
         variables = YAML().load(ANSIBLE / "roles/glm54/defaults/main.yml")
         template = env.from_string((ROLE / "templates/glm54.yaml.j2").read_text())
         patch = template.render(**variables)
+        previous = "GLM-5.4-ModelOpt-NVFP4"
+        old_patch = template.render(variables, glm54_model_id=previous, glm54_context_length=1048576)
         target = variables["glm54_model_id"]
         endpoint = f"http://127.0.0.1:{variables['glm54_api_port']}/v1"
         for home in (self.root, self.root / "profiles/marine-robotics"):
@@ -89,6 +91,7 @@ class StateTests(unittest.TestCase):
             )
             database = home / "state.db"
             database.write_bytes(b"preserve active session")
+            self.assertTrue(configure.configure(home, old_patch, route_only=True))
             self.assertTrue(configure.configure(home, patch, route_only=True))
             doc = YAML().load(path)
             model = doc["model"]
@@ -100,12 +103,16 @@ class StateTests(unittest.TestCase):
             self.assertNotIn("api_key", model)
             self.assertNotIn("kimi", doc["providers"])
             self.assertIn("other", doc["providers"])
-            caps = doc["providers"]["glm54"]["models"][target]
+            catalog = doc["providers"]["glm54"]
+            self.assertEqual(catalog["default_model"], target)
+            self.assertEqual(list(catalog["models"]), [target])
+            caps = catalog["models"][target]
+            self.assertEqual(caps["context_length"], model["context_length"])
             self.assertTrue(caps["supports_tools"] and caps["supports_reasoning"])
             self.assertFalse(caps["supports_vision"])
             overrides = doc["providers"]["custom"]["models"]
             self.assertEqual(overrides[target], overrides["kimi-model"])
-            self.assertEqual(doc["agent"]["reasoning_overrides"], {"other": "high", target: "low"})
+            self.assertEqual(doc["agent"]["reasoning_overrides"], {"other": "high", previous: "low", target: "low"})
             self.assertEqual(doc["agent"]["max_turns"], 42)
             self.assertTrue(doc["auxiliary"]["free_only"])
             auxiliary = doc["auxiliary"]["compression"]
