@@ -1,4 +1,10 @@
 ---
+- name: Require both pipeline hosts for service operations
+  ansible.builtin.assert:
+    that: ansible_play_hosts_all | sort == ['blackwells0', 'blackwells1']
+    fail_msg: "Run glm54.yml on both hosts. Only snapshot staging supports --limit."
+  tags: [engine]
+
 - name: Create root-owned GLM paths
   ansible.builtin.file:
     path: "{{ item }}"
@@ -24,19 +30,42 @@
     mode: '0644'
   register: glm54_unit
 
-- name: Activate the GLM endpoint
+- name: Activate both halves of the GLM pipeline
   when: not ansible_check_mode
   block:
-    - name: Start the GLM service and only restart on changed inputs
+    - name: Check whether each pipeline node is already running
+      ansible.builtin.command: systemctl is-active glm54.service
+      register: glm54_active
+      changed_when: false
+      failed_when: glm54_active.stdout not in ['active', 'inactive', 'failed']
+
+    - name: Record whether this host needs a new process group
+      ansible.builtin.set_fact:
+        glm54_restart: >-
+          {{ glm54_active.stdout != 'active' or glm54_unit.changed
+             or glm54_key.changed or glm54_snapshot.changed }}
+
+    - name: Check idle hosts before stopping any live GLM node
+      ansible.builtin.command: nvidia-smi --query-compute-apps=pid --format=csv,noheader
+      changed_when: false
+      register: glm54_processes
+      failed_when: glm54_processes.rc != 0 or glm54_processes.stdout | trim != ''
+      when: glm54_active.stdout != 'active'
+
+    # Linear execution provides a barrier between stopping and starting.
+    - name: Stop both hosts together if either node needs to rejoin
       ansible.builtin.systemd_service:
         name: glm54.service
-        daemon_reload: "{{ glm54_unit.changed }}"
-        state: "{{ 'restarted' if glm54_changed else 'started' }}"
-      vars:
-        glm54_changed: >-
-          {{ glm54_unit.changed or glm54_key.changed or glm54_snapshot.changed }}
+        daemon_reload: true
+        state: stopped
+      when: hostvars['blackwells0'].glm54_restart or hostvars['blackwells1'].glm54_restart
 
-    - name: Verify the model identity and require authenticated access
+    - name: Start both nodes of the same process group
+      ansible.builtin.systemd_service:
+        name: glm54.service
+        state: started
+
+    - name: Verify worker readiness and authenticated head identity and context
       ansible.builtin.command:
         argv:
           - /usr/bin/python3
@@ -45,6 +74,7 @@
           - "{{ glm54_model_id }}"
           - "{{ glm54_api_key_path }}"
           - "{{ glm54_context_length | int }}"
+          - "{{ glm54_node_rank }}"
       changed_when: false
       register: glm54_health
       until: glm54_health.rc != 1

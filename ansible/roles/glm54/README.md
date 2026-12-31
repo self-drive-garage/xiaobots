@@ -1,51 +1,59 @@
-# GLM-5.4 on blackwells1
+# GLM-5.4 on two Blackwell nodes
 
-From the Mac's `ansible` directory, run these plays in order on the existing
-Docker/CDI host and installed persistent Hermes gateway.
+From the Mac's `ansible` directory, run these plays in order with Docker/CDI
+on both hosts and the persistent Hermes gateway installed on blackwells1.
 
 ```sh
 ./run glm54.yml
 ./run hermes-glm54.yml
 ```
 
-The first play uses only blackwells1. The second also runs on localhost to
-verify the existing Desktop tunnel and registration. Keep the Mac's selected
-connection and profile. The play updates the remote `default` and
-`marine-robotics` profiles and their auxiliary model routes, leaving their
-workspaces, chats and the Mac's local model unchanged. Run it with an idle or
-stopped gateway. The regular `hermes-remote.yml` selects Mistral.
+The first play controls one distributed model. Run it with both hosts available
+and Hermes idle. The second play checks the authenticated model and then routes
+the installed remote `default` and `marine-robotics` profiles, including auxiliary
+calls. It keeps the Desktop connection, profile selection, local model, workspace
+and chat histories. An existing chat may pin its earlier model or reasoning
+effort. Use a new chat to pick up the new profile defaults. The regular
+`hermes-remote.yml` selects Mistral.
 
 ## Weights and runtime
 
-* Download [Z.ai's block-FP8 checkpoint](https://huggingface.co/zai-org/GLM-5.4-FP8/tree/71be587564e3239426c8e2aa674a4aae3b70006b)
-  into `/srv/glm54/model`. Allow 705 GiB for weights, 32 GiB of free space
-  after download and room for the SGLang image. The downloader resumes partial
-  files and verifies Git blob hashes, LFS SHA-256 hashes and the shard index.
-* SGLang converts the routed experts to NVFP4 during loading using
-  `modelopt_fp4`. This is a lossy conversion of the official source. The
-  checkpoint remains unchanged. The API exposes `GLM-5.4-ModelOpt-NVFP4`.
-* Three pipeline stages use two GPUs for the first 26 layers, four for the
-  28 layers that run twice, and two for the final 24 layers. Each stage
-  holds its own FP8 KV cache. The default target is 1,048,576 tokens for
-  one active request. To change the limit, pass the same
-  `-e glm54_context_length=524288` to both plays.
-* The image pins the amd64 SGLang GLM-5.4 release and applies the SM120
+* Both hosts use [Z.ai's block-FP8 release](https://huggingface.co/zai-org/GLM-5.4-FP8/tree/71be587564e3239426c8e2aa674a4aae3b70006b)
+  directly with Triton. The model ID is `GLM-5.4-FP8`. The context limit is
+  524,288 tokens including generation, with one active request and FP8 KV.
+* On blackwells1 the complete checkpoint occupies 705 GiB. The worker on
+  blackwells0 needs about 285 GiB for 57 original shards covering layers
+  26–53 and both loop gates. Allow 32 GiB of free space after download and
+  room for the Docker image. The downloader resumes partial files and verifies
+  the source index, Git blob hashes and LFS SHA-256 hashes. A worker-only index
+  lists the locally available tensors. The original files remain intact.
+* The first four GPUs on blackwells1 run the first 26 layers. All eight GPUs on
+  blackwells0 run the middle 28 layers twice. The last four GPUs on blackwells1
+  run the final 24 layers. Each stage keeps its tensor-parallel collectives local.
+* The image pins the amd64 SGLang GLM-5.4 release with the SM120
   [sparse attention changes](https://github.com/JustinTong0323/sglang/pull/52).
-  It uses unfused PyTorch top-k, single-stream indexing and eager execution
-  to avoid the [reported divergence beyond 2,048 tokens](https://github.com/JustinTong0323/sglang/pull/52#issuecomment-8209099869).
-  Verify long prompts after engine changes.
+  FlashInfer must read GLM's inline KV scales as arbitrary FP32. The launcher
+  uses eager execution, single-stream indexing, PyTorch top-k and broadcasts
+  the chosen indices within each stage to mitigate
+  [reported divergence past 2,048 tokens](https://github.com/JustinTong0323/sglang/pull/52#issuecomment-8209099869).
+  Check long-prompt generation and tool calls after runtime changes.
 
 ## Operation
 
-Use `./run glm54.yml --tags snapshot` to stage the checkpoint while another
-service is running. The full play requires all eight GPUs and loopback port
-8001 to be free for a new launch. It refuses to evict other GPU processes.
-Stop competing services separately before switching. A two-host Kimi session
-can automatically restore earlier Mistral services on exit. Check both
-hosts after stopping Kimi. After authenticated GLM readiness the play disables
-the old Mistral units at boot on blackwells1.
+Stage only the weights with `./run glm54.yml --tags snapshot`. This is the
+only mode that supports a single host via `--limit`. Run the full play without
+a limit to install both launchers. A changed unit, key, checkpoint or inactive
+peer causes both processes to restart together. The service refuses to evict
+other GPU users. After readiness the play enables GLM and disables any legacy
+Mistral replicas at boot.
 
-Check `systemctl status glm54.service` and `journalctl -u glm54.service`.
-The API listens on `http://127.0.0.1:8001/v1`. The key stays on the server in
-`/etc/glm54/api-key` and the private remote profile environments. To release
-the GPUs permanently, stop and disable `glm54.service` on blackwells1.
+The hosts need a trusted network with the configured interface, TCP rendezvous
+port 29490 on blackwells1 and peer connectivity for Gloo and NCCL sockets.
+Rerun the play if the head node's interface address changes. The authenticated
+API stays on `http://127.0.0.1:8001/v1` on blackwells1. The worker exposes
+only local health checks on port 8001. Each service reads its own private
+credential under `/etc/glm54`. Only the head's credential is used by Hermes.
+
+Inspect `systemctl status glm54.service` and `journalctl -u glm54.service` on
+both hosts. To free the GPUs permanently, stop and disable `glm54.service` on
+both hosts. To recover a disconnected pipeline, run the full play again.

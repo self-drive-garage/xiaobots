@@ -1,13 +1,25 @@
 ---
-- name: Require the official block-FP8 checkpoint and the pinned single-node runtime
+- name: Require the official block-FP8 checkpoint and both pipeline hosts
   ansible.builtin.assert:
     that:
-      - inventory_hostname == 'blackwells1'
-      - glm54_model_id == 'GLM-5.4-ModelOpt-NVFP4'
+      - glm54_interface is match('^[A-Za-z0-9_.-]+$')
+      - 1024 <= glm54_dist_port | int <= 65535
+      - glm54_api_port | int != glm54_dist_port | int
+      - glm54_model_id == 'GLM-5.4-FP8'
       - glm54_image is match('^lmsysorg/sglang@sha256:[0-9a-f]{64}$')
       - glm54_api_key_path == '/etc/glm54/api-key'
       - 1024 <= glm54_api_port | int <= 65535
       - 4096 <= glm54_context_length | int <= 1048576
+
+- name: Discover the routed interfaces used for the distributed process group
+  ansible.builtin.setup:
+    gather_subset: ['!all', '!min', network]
+
+- name: Require a routable IPv4 address on each host
+  ansible.builtin.assert:
+    that:
+      - ansible_facts[glm54_interface].ipv4.address is defined
+      - not ansible_facts[glm54_interface].ipv4.address.startswith('127.')
 
 - name: Check GPU model and memory
   ansible.builtin.command:
@@ -115,7 +127,7 @@
     argv: [docker, build, --network=none, --build-arg, "BASE={{ glm54_image }}", -t, "{{ glm54_runtime }}", /opt/glm54/image]
   when: glm54_built.rc != 0
 
-- name: Install the single-node launcher
+- name: Install the two-node launcher
   ansible.builtin.template:
     src: serve.sh.j2
     dest: /opt/glm54/serve.sh

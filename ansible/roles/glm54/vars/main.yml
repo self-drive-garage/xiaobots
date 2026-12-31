@@ -1,3 +1,5 @@
 ---
 glm54_build_hash: "{{ (glm54_image ~ lookup('file', role_path + '/files/Dockerfile') ~ lookup('file', role_path + '/files/sm120.patch')) | hash('sha256') }}"
 glm54_runtime: "xiaobots/glm54:{{ glm54_build_hash }}"
+glm54_node_rank: "{{ 0 if inventory_hostname == 'blackwells1' else 1 }}"
+glm54_head_ip: "{{ hostvars['blackwells1'].ansible_facts[glm54_interface].ipv4.address }}"
