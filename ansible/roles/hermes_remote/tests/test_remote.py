@@ -51,6 +51,75 @@ class StateTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
+    def test_glm_reroute_checks_for_active_work(self):
+        token = self.root / "session-token"
+        token.write_text("test")
+        with patch.object(verify, "get") as get:
+            get.return_value = (200, b'{"count": 0}')
+            verify.idle("http://localhost", token)
+            for response in ((403, b""), (200, b'{"count": 1}')):
+                get.return_value = response
+                with self.assertRaises(ValueError):
+                    verify.idle("http://localhost", token)
+
+    def test_glm_switch_preserves_profiles_work_and_custom_timeouts(self):
+        env = Environment(undefined=StrictUndefined)
+        env.filters["to_json"] = json.dumps
+        variables = YAML().load(ANSIBLE / "roles/glm54/defaults/main.yml")
+        template = env.from_string((ROLE / "templates/glm54.yaml.j2").read_text())
+        patch = template.render(**variables)
+        target = variables["glm54_model_id"]
+        endpoint = f"http://127.0.0.1:{variables['glm54_api_port']}/v1"
+        for home in (self.root, self.root / "profiles/marine-robotics"):
+            home.mkdir(parents=True, exist_ok=True)
+            path = home / "config.yaml"
+            path.write_text(
+                "model: {default: kimi-model, provider: 'custom:kimi', api_key: stale}\n"
+                "providers:\n"
+                f"  kimi: {{base_url: '{endpoint}'}}\n"
+                "  other: {base_url: 'https://other.example/v1'}\n"
+                "  custom:\n"
+                "    models:\n"
+                "      kimi-model: {stale_timeout_seconds: 14400, timeout_seconds: 15300}\n"
+                "agent: {max_turns: 42, reasoning_overrides: {other: high}}\n"
+                "auxiliary: {compression: {timeout: 500, api_key: old, api_key_env: OLD}, free_only: true}\n"
+                "compression: {threshold: 0.8}\n"
+                "delegation: {max_concurrent_children: 3}\n"
+                "terminal: {cwd: /project}\n"
+            )
+            database = home / "state.db"
+            database.write_bytes(b"preserve active session")
+            self.assertTrue(configure.configure(home, patch, route_only=True))
+            doc = YAML().load(path)
+            model = doc["model"]
+            self.assertEqual(model["default"], target)
+            self.assertEqual(model["context_length"], variables["glm54_context_length"])
+            self.assertEqual(model["base_url"], endpoint)
+            self.assertEqual(model["provider"], "custom:glm54")
+            self.assertEqual(model["key_env"], "XIAOBOTS_GLM54_API_KEY")
+            self.assertNotIn("api_key", model)
+            self.assertNotIn("kimi", doc["providers"])
+            self.assertIn("other", doc["providers"])
+            caps = doc["providers"]["glm54"]["models"][target]
+            self.assertTrue(caps["supports_tools"] and caps["supports_reasoning"])
+            self.assertFalse(caps["supports_vision"])
+            overrides = doc["providers"]["custom"]["models"]
+            self.assertEqual(overrides[target], overrides["kimi-model"])
+            self.assertEqual(doc["agent"]["reasoning_overrides"], {"other": "high", target: "low"})
+            self.assertEqual(doc["agent"]["max_turns"], 42)
+            self.assertTrue(doc["auxiliary"]["free_only"])
+            auxiliary = doc["auxiliary"]["compression"]
+            self.assertEqual(auxiliary["model"], target)
+            self.assertEqual(auxiliary["key_env"], model["key_env"])
+            self.assertEqual(auxiliary["timeout"], 500)
+            self.assertNotIn("api_key", auxiliary)
+            self.assertNotIn("api_key_env", auxiliary)
+            self.assertEqual(doc["compression"]["threshold"], 0.8)
+            self.assertEqual(doc["delegation"]["max_concurrent_children"], 3)
+            self.assertEqual(doc["terminal"]["cwd"], "/project")
+            self.assertFalse(configure.configure(home, patch, route_only=True))
+            self.assertEqual(database.read_bytes(), b"preserve active session")
+
     def test_configuration_preserves_existing_state_and_is_idempotent(self):
         path = self.root / "config.yaml"
         path.write_text("# keep this\nproviders:\n  other: {base_url: 'https://other.example/v1'}\ncustom: keep\n"

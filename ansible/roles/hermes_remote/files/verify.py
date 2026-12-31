@@ -35,6 +35,13 @@ def model(url, key_file, expected, context):
         raise ValueError("Model ID or advertised context does not match the requested configuration")
 
 
+def idle(url, token_file):
+    token = token_file.read_text().strip()
+    status, body = get(url.rstrip("/") + "/api/hermes/update/active-work", token)
+    if not token or status != 200 or json.loads(body)["count"] != 0:
+        raise ValueError("Cannot establish that the Hermes gateway is idle")
+
+
 def gateway(url, token_file):
     token = token_file.read_text().strip()
     if not token:
@@ -52,6 +59,8 @@ if __name__ == "__main__":
     try:
         if sys.argv[1] == "model":
             model(sys.argv[2], Path(sys.argv[3]), sys.argv[4], sys.argv[5])
+        elif sys.argv[1] == "idle":
+            idle(sys.argv[2], Path(sys.argv[3]))
         elif sys.argv[1] == "gateway":
             gateway(sys.argv[2], Path(sys.argv[3]))
         else:

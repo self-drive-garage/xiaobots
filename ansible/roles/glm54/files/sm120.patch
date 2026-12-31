@@ -1,0 +1,107 @@
+--- a/python/sglang/srt/layers/attention/dsa/sparse_rows.py
++++ b/python/sglang/srt/layers/attention/dsa/sparse_rows.py
+@@ -39,6 +39,13 @@ class SparseRowCache:
+     """
+
+     def __init__(self, per_layer_kv: torch.Tensor, *, page_size: int):
++        if (
++            per_layer_kv.dtype == torch.float8_e4m3fn
++            and per_layer_kv.device.type == "cuda"
++            and torch.cuda.get_device_capability(per_layer_kv.device)[0] == 12
++        ):
++            # SM120 sparse MLA (FlashInfer v32/GLM) takes the packed KV rows as uint8.
++            per_layer_kv = per_layer_kv.view(torch.uint8)
+         assert per_layer_kv.dim() in (2, 3, 4) and per_layer_kv.stride(-1) == 1, (
+             "a sparse-MLA KV cache is [slots, (1,) row] or "
+             "[pages, page_size, 1, row] of contiguous rows; got "
+--- a/python/sglang/srt/layers/attention/dsa_backend.py
++++ b/python/sglang/srt/layers/attention/dsa_backend.py
+@@ -5922,7 +5922,10 @@ def _forward_trtllm(
+             if k is not None:
+                 k, k_rope = k.squeeze(1), k_rope.squeeze(1)
+             merge_query = False
+-        elif self.kv_cache_dtype == torch.float8_e4m3fn:
++        elif (
++            self.kv_cache_dtype == torch.float8_e4m3fn
++            and self.device_sm_major != 12
++        ):
+             # For FP8 path, we quantize the query and rope parts and merge them into a single tensor
+             # Note: rope application in deepseek_v2.py:forward_absorb_prepare is skipped for FP8 decode path of this trtllm_mla backend
+             assert k_rope is not None, "For FP8 path k_rope should not be None."
+@@ -6222,6 +6225,7 @@ def _forward_trtllm(
+             )
+             return _restore_live_rows(out, row_plan)
+
++        _sm120_sparse = _is_cuda and self.device_sm_major == 12
+         attention_kwargs = dict(
+             kv_cache=kv,
+             workspace_buffer=self.workspace_buffer,
+@@ -6231,10 +6235,12 @@ def _forward_trtllm(
+             max_seq_len=metadata.max_seq_len_k,
+             sparse_mla_top_k=sparse_mla_top_k,
+             bmm1_scale=bmm1_scale,
+-            backend="trtllm-gen",
++            backend=("sparse" if _sm120_sparse else "trtllm-gen"),
+             skip_softmax_threshold_scale_factor=envs.SGLANG_SKIP_SOFTMAX_DECODE_THRESHOLD_SCALE_FACTOR.get(),
+-            sparse_mla_top_k_lens=sparse_mla_top_k_lens,
+-            multi_ctas_kv_counter_buffer=multi_ctas_kv_counter_buffer,
++            sparse_mla_top_k_lens=(None if _sm120_sparse else sparse_mla_top_k_lens),
++            multi_ctas_kv_counter_buffer=(
++                None if _sm120_sparse else multi_ctas_kv_counter_buffer
++            ),
+         )
+
+         attn_output = None
+--- a/python/sglang/srt/mem_cache/kv_cache_configurator.py
++++ b/python/sglang/srt/mem_cache/kv_cache_configurator.py
+@@ -4971,7 +4971,18 @@ def calculate_mla_kv_cache_dim(
+         ) or uses_raw_fp8_dsa_kv_layout(get_exec().kernel.dsa_decode_backend)
+
+     if uses_raw_fp8_kv_layout:
+-        return kv_cache_dim
++        # SM120 GLM LoopLM: the FlashInfer SM120 sparse-MLA kernel reads the
++        # scaled fp8_ds_mla rows (656 B), not the raw 576 B layout.
++        _sm12_glm_loop = False
++        if kv_cache_dtype == torch.float8_e4m3fn and torch.cuda.is_available():
++            from sglang.srt.configs.glm_loop import is_glm_loop_config
++
++            _sm12_glm_loop = (
++                is_glm_loop_config(model_config.hf_config)
++                and torch.cuda.get_device_capability()[0] == 12
++            )
++        if not _sm12_glm_loop:
++            return kv_cache_dim
+
+     # On HIP, TileLang and AITER DSA kernels consume the raw MLA KV layout:
+     # nope(512 fp8) + rope(64 fp8), without extra per-block scales.
+--- a/python/sglang/srt/models/glm_loop.py
++++ b/python/sglang/srt/models/glm_loop.py
+@@ -575,13 +575,20 @@ def rebind(self) -> None:
+                 # Copy the registration dicts, not the module: layer ids,
+                 # streams and KV cache layer ids stay independent.
+                 dst._parameters = src._parameters.copy()
++                # A plain attribute left in dst.__dict__ (e.g. the None placeholder
++                # create_weights sets for *_blockscale_swizzled) shadows the
++                # Parameter just copied into _parameters; drop it.
++                for _k in [k for k in vars(dst) if k in dst._parameters]:
++                    del vars(dst)[_k]
+                 if getattr(src, "quant_method", None) is None:
+                     continue
+                 if type(src.quant_method) is not type(dst.quant_method):
+                     raise RuntimeError(
+                         f"GLM LoopLM quantization differs across aliases at {name}"
+                     )
+                 dst._buffers = src._buffers.copy()
++                for _k in [k for k in vars(dst) if k in dst._buffers]:
++                    del vars(dst)[_k]
+                 dst._non_persistent_buffers_set = src._non_persistent_buffers_set.copy()
+                 module_state, method_state = self._source_states[id(src)]
+                 _mirror_changed_attributes(dst, src, module_state)
+--- a/python/sglang/srt/layers/attention/dsa/dsa_indexer.py
++++ b/python/sglang/srt/layers/attention/dsa/dsa_indexer.py
+@@ -258 +258 @@
+-DUAL_STREAM_TOKEN_THRESHOLD = 1024 if _is_cuda else 0
++DUAL_STREAM_TOKEN_THRESHOLD = 0
+@@ -1687 +1687 @@
+-        enable_dual_stream: bool = True,
++        enable_dual_stream: bool = False,

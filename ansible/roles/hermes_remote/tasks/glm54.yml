@@ -1,0 +1,103 @@
+---
+- name: Check for an existing Hermes installation without redirected profiles
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - "{{ hermes_remote_home }}"
+    - "{{ hermes_remote_home }}/config.yaml"
+    - "{{ hermes_remote_home }}/.env"
+    - "{{ hermes_remote_home }}/profiles"
+    - "{{ hermes_remote_home }}/profiles/marine-robotics"
+    - "{{ hermes_remote_home }}/profiles/marine-robotics/config.yaml"
+    - "{{ hermes_remote_home }}/profiles/marine-robotics/.env"
+    - "{{ hermes_remote_home }}/session-token"
+  register: hermes_glm54_path
+  failed_when: not hermes_glm54_path.stat.exists or hermes_glm54_path.stat.islnk
+
+- name: Verify authenticated GLM model identity and context before switching profiles
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/files/verify.py model
+      http://127.0.0.1:{{ glm54_api_port | int }}/v1/models
+      {{ glm54_api_key_path | quote }} {{ glm54_model_id | quote }} {{ glm54_context_length | int }}
+    executable: /usr/bin/python3
+  changed_when: false
+  become: true
+  when: not ansible_check_mode
+
+- name: Check whether the installed gateway is running
+  ansible.builtin.command: systemctl is-active hermes-remote.service
+  register: hermes_glm54_state
+  changed_when: false
+  failed_when: hermes_glm54_state.stdout not in ['active', 'inactive', 'failed']
+  when: not ansible_check_mode
+
+- name: Avoid interrupting active Hermes sessions when rerouting
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/files/verify.py idle
+      http://127.0.0.1:{{ hermes_remote_port | int }} {{ hermes_remote_home | quote }}/session-token
+    executable: /usr/bin/python3
+  changed_when: false
+  when: not ansible_check_mode and hermes_glm54_state.stdout == 'active'
+
+- name: Read the existing GLM credential from the inference host
+  ansible.builtin.slurp:
+    src: "{{ glm54_api_key_path }}"
+  become: true
+  register: hermes_glm54_key
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Store the GLM key separately in each private remote profile
+  ansible.builtin.lineinfile:
+    path: "{{ item }}/.env"
+    regexp: '^XIAOBOTS_GLM54_API_KEY='
+    line: "XIAOBOTS_GLM54_API_KEY={{ hermes_glm54_key.content | b64decode | trim }}"
+    mode: "0600"
+  loop: &glm54_profiles
+    - "{{ hermes_remote_home }}"
+    - "{{ hermes_remote_home }}/profiles/marine-robotics"
+  register: hermes_glm54_env
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Route the main and auxiliary models without changing the workspace or chat history
+  ansible.builtin.script:
+    cmd: "{{ role_path }}/files/configure.py {{ item | quote }} --route-only"
+    executable: /usr/bin/python3
+  environment:
+    HERMES_CONFIG_PATCH: "{{ lookup('template', 'glm54.yaml.j2') }}"
+  loop: *glm54_profiles
+  register: hermes_glm54_config
+  changed_when: hermes_glm54_config.stdout | trim == 'changed'
+  when: not ansible_check_mode
+
+- name: Start the gateway and reload it only when its route or credential changed
+  ansible.builtin.systemd_service:
+    name: hermes-remote.service
+    state: "{{ 'restarted' if hermes_glm54_config.changed or hermes_glm54_env.changed else 'started' }}"
+    enabled: true
+  become: true
+  when: not ansible_check_mode
+
+- name: Verify the persistent gateway accepts only authenticated access
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/files/verify.py gateway
+      http://127.0.0.1:{{ hermes_remote_port | int }} {{ hermes_remote_home | quote }}/session-token
+    executable: /usr/bin/python3
+  changed_when: false
+  register: hermes_glm54_gateway
+  retries: 24
+  delay: 5
+  until: hermes_glm54_gateway is succeeded
+  when: not ansible_check_mode
+
+- name: Reuse the existing gateway token for Desktop
+  ansible.builtin.slurp:
+    src: "{{ hermes_remote_home }}/session-token"
+  register: hermes_remote_desktop_token
+  no_log: true
+  when: not ansible_check_mode

@@ -1,0 +1,3 @@
+---
+glm54_build_hash: "{{ (glm54_image ~ lookup('file', role_path + '/files/Dockerfile') ~ lookup('file', role_path + '/files/sm120.patch')) | hash('sha256') }}"
+glm54_runtime: "xiaobots/glm54:{{ glm54_build_hash }}"

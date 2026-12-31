@@ -1,0 +1,21 @@
+---
+- name: Install the pinned manifest and shared download helpers
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/opt/glm54/{{ item | basename }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - "{{ playbook_dir }}/roles/mistral_model/files/download_model.py"
+    - snapshot.py
+    - checksums.txt
+
+- name: Verify or resume the 142 official FP8 shards and tokenizer
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, /opt/glm54/snapshot.py, /srv/glm54/model]
+  async: 43200
+  poll: 15
+  register: glm54_snapshot
+  changed_when: glm54_snapshot.stdout | default('') == 'changed'
+  when: not ansible_check_mode
