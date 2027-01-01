@@ -2,6 +2,8 @@
 
 The harness compares first attempts on held-out knowledge questions and isolated source reviews. It uses the same [release verifier](../sft/release.py) and [schema loader](../sft/data.py) as the SFT data checks. The repository contains the evaluation code and synthetic tests. The actual evaluation requires private inputs.
 
+The [interactive debugging benchmark](interactive/README.md) evaluates repairs across multiple tool calls. Models can inspect incident evidence, edit a module, run public tests and revise the fix. A separate checker verifies regressions.
+
 ## Compare deployed Flash models
 
 After the [two-host deployment](../../../ansible/roles/sft/README.md#compare-with-the-original),
