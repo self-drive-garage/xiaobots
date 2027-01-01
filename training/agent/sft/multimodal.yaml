@@ -1,0 +1,153 @@
+# Adapted from NVIDIA NeMo AutoModel 5dafb6a4717bb914b144ed457d7b9a10bdefb1b8
+# examples/vlm_finetune/nemochonk/nemochonk_flash_medpix_packed_lora_gb300.yaml
+# Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Candidate configuration. Run multimodal.py preflight before use.
+# These are starting values for measurement, not results.
+recipe: multimodal_recipe.MarineRecipe
+seed: 1234
+
+step_scheduler:
+  global_batch_size: &batch 16
+  local_batch_size: 1
+  # Starting point for limiting repeated exposure to the same examples.
+  num_epochs: 1
+  # Starting point for within-pass evaluation. Save at each validation and at the end.
+  # Keep the two intervals equal so every validation has an associated checkpoint.
+  ckpt_every_steps: 25
+  val_every_steps: 25
+  save_checkpoint_every_epoch: true
+  validate_on_checkpoint: true
+  preemption_signal: null
+
+dist_env:
+  backend: nccl
+  timeout_minutes: 30
+rng:
+  _target_: nemo_automodel.components.training.rng.StatefulRNG
+  seed: 1234
+  ranked: true
+
+model:
+  _target_: nemo_automodel.NeMoAutoModelForImageTextToText.from_pretrained
+  pretrained_model_name_or_path: /model
+  dtype: bfloat16
+  build_vision_tower: true
+  backend:
+    _target_: nemo_automodel.components.models.common.BackendConfig
+    attn: sdpa
+    linear: torch
+    rms_norm: torch_fp32
+    gated_delta_product: fla
+    experts: torch
+    dispatcher: torch
+    compile_hc: false
+    compile_norm: false
+
+freeze_config:
+  freeze_vision_tower: true
+  freeze_language_model: false
+
+peft:
+  _target_: nemo_automodel.components._peft.lora.PeftConfig
+  target_modules: ["model.language_model.*_proj", "mtp.*_proj"]
+  # Starting point for a compact adapter. Compare smaller and larger ranks on validation.
+  dim: 16
+  # Starting point with a conventional alpha-to-rank ratio of two.
+  alpha: 32
+  lora_dtype: float32
+
+checkpoint:
+  enabled: true
+  checkpoint_dir: /marine-output/checkpoints
+  model_save_format: safetensors
+  save_consolidated: false
+  save_optimizer: true
+  is_async: false
+  load_metadata_with_gloo: true
+
+distributed:
+  strategy: fsdp2
+  dp_size: none
+  dp_replicate_size: 2
+  tp_size: 1
+  cp_size: 1
+  pp_size: 1
+  ep_size: 16
+  sequence_parallel: false
+  activation_checkpointing: true
+  reshard_after_forward: true
+  multimodal:
+    frozen_sharding: root
+  moe:
+    reshard_after_forward: true
+    wrap_outer_model: true
+
+loss_fn:
+  _target_: multimodal_recipe.ConversationLoss
+  reduction: sum
+  ignore_index: -100
+
+processor:
+  _target_: nemo_automodel.components.models.nemochonk.processing.NemoChonkProcessor.from_pretrained
+  pretrained_model_name_or_path: /model
+  mode: finetuning
+  reasoning_effort: low
+  empty_thinking_block: true
+
+dataset:
+  _target_: multimodal.load_rows
+  split: train
+  root: &root /marine
+  expected_sha256: &pin REPLACE_WITH_REVIEWED_MANIFEST_SHA256
+  tekken: &tekken /model/tekken.json
+  ranks: &ranks 16
+  max_positions: &limit 4096
+  order: length
+  global_batch_size: *batch
+  seed: 1234
+validation_dataset:
+  _target_: multimodal.load_rows
+  split: validation
+  root: *root
+  expected_sha256: *pin
+  tekken: *tekken
+  ranks: *ranks
+  max_positions: *limit
+  order: length
+  global_batch_size: *batch
+
+dataloader:
+  _target_: torchdata.stateful_dataloader.StatefulDataLoader
+  num_workers: 1
+  pin_memory: true
+  drop_last: false
+  shuffle: false
+  collate_fn:
+    _target_: multimodal.collate
+    pad_to: block
+validation_dataloader:
+  _target_: torchdata.stateful_dataloader.StatefulDataLoader
+  num_workers: 1
+  pin_memory: true
+  drop_last: false
+  shuffle: false
+  collate_fn:
+    _target_: multimodal.collate
+    pad_to: block
+    tracks: true
+
+optimizer:
+  _target_: torch.optim.AdamW
+  # Starting point for a conservative peak learning rate.
+  lr: 2.0e-5
+  betas: [0.9, 0.95]
+  eps: 1.0e-8
+  weight_decay: 0.0
+lr_scheduler:
+  # Starting point with cosine decay to reduce late update sizes.
+  lr_decay_style: cosine
+  # Starting point for gradual warm-up. It must be shorter than the full run.
+  lr_warmup_steps: 20
+clip_grad_norm:
+  max_norm: 1.0
