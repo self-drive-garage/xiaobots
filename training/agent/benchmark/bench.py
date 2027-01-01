@@ -94,8 +94,11 @@ class ServiceError(Exception):
 
 
 class Client:
-    def __init__(self, name, key):
+    path = "/v1"
+
+    def __init__(self, name, key, *, verify_stream_model=False):
         self.port, self.model = HOSTS[name]
+        self.verify_stream_model = verify_stream_model
         self.headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
         self.lock = threading.Lock()
         self.streams = set()
@@ -109,10 +112,14 @@ class Client:
                 with suppress(OSError):
                     stream.shutdown(socket.SHUT_RDWR)
 
+    def connection(self, timeout):
+        """The pinned hosts listen on loopback. vision.Endpoint overrides this for other addresses."""
+        return http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+
     def catalog(self):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        conn = self.connection(30)
         try:
-            conn.request("GET", "/v1/models", headers=self.headers)
+            conn.request("GET", self.path + "/models", headers=self.headers)
             res = conn.getresponse()
             if res.status != 200:
                 raise ServiceError("catalog HTTP " + str(res.status))
@@ -145,7 +152,7 @@ class Client:
             raise TimeoutError()
         if self.cancelled:
             raise ServiceError("batch cancelled")
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=min(10, end - start))
+        conn = self.connection(min(10, end - start))
         calls, answer, reason, usage = {}, [], [], {}
         first = last = finish = reason_key = None
         timer = stream = None
@@ -169,7 +176,7 @@ class Client:
                 timer.daemon = True
                 timer.start()
             conn.request(
-                "POST", "/v1/chat/completions", body=json.dumps(body).encode(), headers=self.headers
+                "POST", self.path + "/chat/completions", body=json.dumps(body).encode(), headers=self.headers
             )
             resp = conn.getresponse()
             if resp.status != 200:
@@ -191,6 +198,8 @@ class Client:
                 chunk = json.loads(raw)
                 if "error" in chunk:
                     raise ServiceError("stream error")
+                if self.verify_stream_model and chunk.get("choices") and chunk.get("model") != self.model:
+                    raise ServiceError("missing or unexpected model in response stream")
                 if chunk.get("usage"):
                     usage = chunk["usage"]
                 if not chunk.get("choices"):

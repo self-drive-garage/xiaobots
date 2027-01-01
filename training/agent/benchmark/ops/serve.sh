@@ -30,6 +30,11 @@ case "$1:$tp" in
         ;;
     *) die "Use four or eight GPUs for Flash or one or two GPUs for Qwen" ;;
 esac
+case "${XIAOBOTS_BENCHMARK_VISION:-0}:$1" in
+    0:*) args+=(--language-model-only) ;;
+    1:flash) args+=(--limit-mm-per-prompt '{"image":2}') ;;
+    *) die "Use XIAOBOTS_BENCHMARK_VISION=1 for Flash or leave it unset" ;;
+esac
 replica=${REPLICA:-0}
 [[ $replica =~ ^[0-3]$ && ($1 == qwen || $replica == 0) ]] || die "Invalid replica"
 read -r base model < <(python3 -B -c 'from bench import HOSTS; import sys; print(*HOSTS[sys.argv[1]])' "$1")
@@ -54,7 +59,7 @@ exec docker run --rm --pull=never --init --name "robotics-bench-$1-$replica" \
         export VLLM_API_KEY
         exec vllm serve /model "$@"
     ' serve --host 127.0.0.1 --port "$port" --served-model-name "$model" \
-    --tensor-parallel-size "$tp" --language-model-only --max-model-len 65536 \
+    --tensor-parallel-size "$tp" --max-model-len 65536 \
     --max-num-seqs "${MAX_SEQS:-32}" --gpu-memory-utilization "${GPU_UTIL:-0.92}" \
     --enable-auto-tool-choice --tool-call-parser "$parser" --reasoning-parser "$parser" \
     "${args[@]}"
